@@ -540,6 +540,29 @@ def test_the_spot_pointer_frames_and_fires_capped_without_an_arm():
     assert replies[-1][1] != "ok"
 
 
+def test_the_fire_button_works_when_the_power_follows_the_m3():
+    """Another LightBurn build sends M3 alone, then the power on a motionless G1 (recorded 2026-11-30)."""
+    clock = Clock()
+    ctx = gb.FlatContext(20.5, laser_until=None, clock=clock, module="10W")
+    clock, sender, bridge, session, written = rig(ctx)
+    bridge.set_pointer(dict(kind="spot", s_max=10, until=clock.t + 300))
+    sender.lines[:] = []
+    feed(session, bridge, clock, [b"M3\nG1 F100 S10.2\n"])                 # pressed
+    sent = [l for l, c in sender.lines]
+    assert "M3 S10" in sent and "M5" not in sent
+    sender.lines[:] = []
+    feed(session, bridge, clock, [b"S0\nG0\nM5\n"])                       # released
+    sent = [l for l, c in sender.lines]
+    assert sent and sent[0] == "M5" and not any(l.startswith("M3 S") and l != "M3 S0" for l in sent)
+    sender.lines[:] = []
+    feed(session, bridge, clock, [b"M3\nG1 F100 S200\n"])                  # more than the cap asked
+    assert "M3 S10" in [l for l, c in sender.lines]
+    bridge.set_pointer(None)                                               # no pointer: the beam stays off
+    sender.lines[:] = []
+    feed(session, bridge, clock, [b"M5\nM3\nG1 F100 S10.2\nS0\nG0\nM5\n"])
+    assert not any(l.startswith("M3 S") for l, c in sender.lines)
+
+
 def test_the_crosshair_pointer_holds_the_beam_off_and_shifts_the_head():
     clock = Clock()
     plain = gb.FlatContext(20.5, laser_until=None, clock=clock, module="2W IR")

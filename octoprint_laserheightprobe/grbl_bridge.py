@@ -283,6 +283,7 @@ class Bridge(object):
         self.inflight = collections.deque()                    # what went to the sender, in order
         self.paused = False
         self.gen = 0
+        self.pointer_lit = False                                # the Fire button holds the spot pointer on
         self.pos = (0.0, 0.0, 0.0, 0.0)                         # LightBurn X, Y, Z, A of the last sent move
         self.busy_until = 0.0
         self.last_input = 0.0
@@ -484,11 +485,19 @@ class Bridge(object):
             self._track(mv, bool(mv["fire"] and mv["power"] > 0 and armed
                                  and not getattr(self.context, "dry_run", False)))
         if mv is None:
-            # LightBurn's Fire button: M3/M4 with S and no motion. Only the spot pointer answers
-            # it, capped; anything else leaves the beam off.
-            if (pointer and pointer["kind"] == "spot" and not armed and self.reader.laser_on
-                    and self.reader.power > 0 and re.search(r"\bM0*[34]\b", line.upper())):
-                self._enqueue(["M3 S%d" % int(min(self.reader.power, pointer["s_max"]))], None, 0.0, "pointer")
+            # LightBurn's Fire button: the laser on with a power and no motion. 2.1.04 sends
+            # "M3 S40", "G1 F1000"; another build (recorded 2026-11-30) sends "M3", then
+            # "G1 F100 S10.2", and on release "S0", "G0", "M5". So a line with M3/M4 or an S word
+            # sets the beam. Only the spot pointer answers it, capped; anything else leaves the
+            # beam off.
+            upper = line.upper()
+            sets_beam = re.search(r"\bM0*[34]\b", upper) or re.search(r"S\s*[\d.]", upper)
+            if pointer and pointer["kind"] == "spot" and not armed and self.reader.laser_on and sets_beam:
+                if self.reader.power > 0:
+                    self._enqueue(["M3 S%d" % int(min(self.reader.power, pointer["s_max"]))], None, 0.0, "pointer")
+                elif self.pointer_lit:
+                    self._enqueue(["M5"], None, 0.0, "off")     # the button was released (S0)
+                self.pointer_lit = self.reader.power > 0
             return
         if mv["fire"] and pointer and not armed and not getattr(self.context, "dry_run", False):
             if pointer["kind"] == "spot":
