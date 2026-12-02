@@ -36,10 +36,11 @@ FOCAL_10W = 10.0
 CAD_OFFSET_10W = round(HOOD_BELOW_EDGE_10W + FOCAL_10W - TIP_BELOW_EDGE, 4)   # 5.75
 HOOD_ABOVE_TIP = TIP_BELOW_EDGE - HOOD_BELOW_EDGE_10W                       # 4.25
 
-def hood_touch_z(flat_bed_z, focus_offset):
-    """The head Z at which the 10W's hood meets the bare bed: focus Z (Probe-here trigger Z on
-    the bed + the module's focus offset) less the hood's height above the surface at focus."""
-    return flat_bed_z + focus_offset - FOCAL_10W
+def hood_touch_z(flat_bed_z, focus_offset, gap=FOCAL_10W):
+    """The head Z at which the module's lowest point meets the bare bed: focus Z (Probe-here
+    trigger Z on the bed + the module's focus offset) less that point's height above the surface
+    at focus (gap: 10 mm for the bare 10W hood, less with a nozzle fitted under it)."""
+    return flat_bed_z + focus_offset - gap
 
 
 # Implied pre-travel outside this range: warn (never refuse), the CAD is only good to +-1.5 mm.

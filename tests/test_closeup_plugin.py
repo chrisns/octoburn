@@ -636,7 +636,7 @@ def _dot_map_plugin(module, tmp_path):
                   samples=[dict(x=x, y=y) for x in (60.0, 300.0) for y in (80.0, 260.0)])
     ctx = dict(o=(4.0, -2.5), limits=((0, 0, 0), (330, 350, 330)), current=(100.0, 100.0, 200.0))
     p._closeup_setup = lambda need_model=True, own_lock=False: (
-        dict(headcam_url="http://screen", map_tolerance=0.5, map_focus_gap=None, laser_modules=[],
+        dict(headcam_url="http://screen", map_tolerance=0.5, map_focus_gap=None, module_gap=10.0, laser_modules=[],
              flat_bed_z=None), object(), ctx)
     p._closeup_settle = lambda config, c: False
     return p
@@ -918,10 +918,10 @@ def test_obstacles_are_marked_cleared_filtered_and_learned_from_red_dot_maps(mod
     out = p._api_obstacle_add(dict(box=[182, 235, 112, 145], height=38))
     assert out["obstacle"]["box"] == [112.0, 145.0, 182.0, 235.0] and len(p._obstacles()) == 1
     p._dot_bed_focus = lambda config: (21.4, "")
-    assert len(p._active_obstacles({}, 21.4)) == 1                 # burning on the bed: guarded
-    assert p._active_obstacles({}, 21.4 + 40.0) == []              # burning on something taller: clears it
+    assert len(p._active_obstacles(dict(module_gap=10.0), 21.4)) == 1                 # burning on the bed: guarded
+    assert p._active_obstacles(dict(module_gap=10.0), 21.4 + 40.0) == []              # burning on something taller: clears it
     p._api_obstacle_add(dict(box=[0, 0, 20, 20], height=5))
-    assert len(p._active_obstacles({}, 21.4)) == 1                 # 5 mm: the module clears it at bed focus
+    assert len(p._active_obstacles(dict(module_gap=10.0), 21.4)) == 1                 # 5 mm: the module clears it at bed focus
     p._api_obstacle_clear({})
     assert p._obstacles() == []
     # a red-dot map of a tall object records it, and its own loaded map lifts the head over it
@@ -932,7 +932,7 @@ def test_obstacles_are_marked_cleared_filtered_and_learned_from_red_dot_maps(mod
     assert len(obs) == 1 and obs[0]["source"] == "red dot" and obs[0]["top"] > 30
     assert obs[0]["box"][0] < 136 and obs[0]["box"][2] > 168
     p._mesh_loaded = lambda: True
-    assert p._active_obstacles({}, 21.4) == []                     # its map is in the printer
+    assert p._active_obstacles(dict(module_gap=10.0), 21.4) == []                     # its map is in the printer
     p._dot_map_again = p._api_dot_map(dict(x0=136, y0=152, x1=168, y1=232, step=16))
     assert len(p._obstacles()) == 1                                # a re-scan replaces it
 

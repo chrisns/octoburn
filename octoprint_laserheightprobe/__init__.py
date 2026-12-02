@@ -1227,7 +1227,7 @@ class LaserHeightProbePlugin(
             self._write_json(MAP_PREVIOUS_FILE, old)
             if old.get("source") != "red dot":
                 self._write_json(BED_MAP_FILE, old)
-        if tallest > calibration.FOCAL_10W - OBSTACLE_CLEARANCE_MARGIN:
+        if tallest > config["module_gap"] - OBSTACLE_CLEARANCE_MARGIN:
             # an object the module cannot clear at bed focus: keep it off it in flat burns (the
             # scan's footprint, in LightBurn mm, grown by a margin: the object may reach past it)
             fp, grow = built["footprint"], 10.0
@@ -2305,7 +2305,7 @@ class LaserHeightProbePlugin(
             raise ValueError("cannot read the head position (M114)")
         d_bed = config["flat_bed_z"] - model.bed_ref if (model is not None and model.bed_ref is not None) else 0.0
         ctx = dict(o=o, limits=(lo, hi), current=where, d_bed=d_bed, rotary=bool(online), module=module,
-                   hood_touch_z=calibration.hood_touch_z(config["flat_bed_z"], module["focus_offset"]),
+                   hood_touch_z=calibration.hood_touch_z(config["flat_bed_z"], module["focus_offset"], config["module_gap"]),
                    overlap=config["closeup_overlap"], min_clearance=config["closeup_min_clearance"],
                    max_height=config["closeup_max_height"], hood_radius=config["closeup_hood_radius"],
                    max_tiles=config["closeup_max_tiles"], capture_s=config["closeup_capture_s"],
@@ -4267,14 +4267,14 @@ class LaserHeightProbePlugin(
 
     def _active_obstacles(self, config, focus_z):
         """The obstacles the module cannot clear at this focus: taller than the burn surface plus
-        the module's height above it at focus (FOCAL_10W), less a margin. An object whose own
+        the module's height above it at focus (module_gap), less a margin. An object whose own
         red-dot map is loaded is skipped: the printer's mesh already lifts the head over it."""
         try:
             bed_focus = self._dot_bed_focus(config)[0]
             surface = focus_z - bed_focus
         except ValueError:
             surface = 0.0                              # unknown: assume burning on the bed
-        limit = surface + calibration.FOCAL_10W - OBSTACLE_CLEARANCE_MARGIN
+        limit = surface + config["module_gap"] - OBSTACLE_CLEARANCE_MARGIN
         loaded = (self._map or {}).get("created") if self._mesh_loaded() else None
         out = []
         for ob in self._obstacles():

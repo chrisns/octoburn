@@ -226,6 +226,13 @@
     </div>
   </div>
   <div class="control-group">
+    <label class="control-label">Module gap, mm</label>
+    <div class="controls">
+      <input type="number" step="any" class="input-mini" data-bind="value: settings.plugins.laserheightprobe.module_gap">
+      <span class="help-block">From the laser module's lowest point down to its focus. 10 for the bare 10W hood; measure it if an air-assist nozzle or anything else hangs lower. Close-ups and the obstacle guard keep clear by this.</span>
+    </div>
+  </div>
+  <div class="control-group">
     <label class="control-label">Arm time, minutes</label>
     <div class="controls">
       <input type="number" step="1" class="input-mini" data-bind="value: settings.plugins.laserheightprobe.bridge_arm_minutes">
