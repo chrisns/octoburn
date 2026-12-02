@@ -725,3 +725,32 @@ def test_a_dry_run_counts_as_a_frame():
                                   b"G1 X30S100F1200", b"G1 Y40", b"G1 X10", b"M5"])
     clock.t += 3.0
     assert bridge.frame()["bounds"] == [10.0, 10.0, 30.0, 40.0]
+
+
+def test_a_disarm_is_never_held_over_from_the_job_before():
+    ctx, clock = rotary()
+    c, sender, bridge, session, written = rig(ctx, window=1, depth=500)
+    sender.instant = False
+    for l in ("G90", "M4", "G0 X50A10", "G1 X60S100F1200"):
+        assert session.handle(l) == "ok"
+    ctx.laser_until = None                             # the enclosure door opened: disarmed
+    for l in ("G90", "M4", "G0 X50A10"):               # the next job's travel is queued: not Idle
+        session.handle(l)
+    assert "not armed" in session.handle("G1 X60S100F1200")
+
+
+def test_a_job_with_a_marker_holds_its_arm_until_its_m2_even_if_the_queue_runs_dry():
+    ctx, clock = rotary()
+    c, sender, bridge, session, written = rig(ctx)
+    for l in ("(lhp mode=rotary)", "G90", "M4", "G0 X50A10", "G1 X60S100F1200"):
+        assert session.handle(l) == "ok"
+    clock.t += 901                                     # the arm expires...
+    while bridge.pump():
+        pass
+    c.t += 3600                                        # ... and the bridge's queue has run dry
+    assert bridge.state() == "Idle"
+    assert session.handle("G1 X70S100F1200") == "ok"    # the same job carries on
+    session.handle("M2")
+    for l in ("(lhp mode=rotary)", "G90", "M4", "G0 X50A10"):
+        session.handle(l)
+    assert "expired" in session.handle("G1 X60S100F1200")   # the next job checks again
