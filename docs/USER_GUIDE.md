@@ -42,7 +42,7 @@ has a crosshair pointer instead, and its focus comes from a probe touch and a fo
   rotary jobs around the real axis.
 - **Camera.** A close-up camera that LightBurn can use as an overlay, and a photo after
   every flat burn.
-- **Mechanics.** X backlash compensation (0.52 mm, measured) and travel hops. Lines burnt in both
+- **Mechanics.** X backlash compensation (off until you measure your machine; 0.52 mm on the one pictured) and travel hops. Lines burnt in both
   directions now meet to within 0.05 mm.
 
   ![Backlash test pattern](img/photo_backlash.jpg)
