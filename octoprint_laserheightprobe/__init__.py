@@ -92,7 +92,9 @@ DOT_AGREE_MM = 0.5                      # the two readings must agree this well
 DOT_CALIB_Z = (100.0, 120.0, 140.0, 160.0, 180.0)
 DOT_ROTARY_CLEAR = 80.0      # mm the head stays above the rotary object's highest top for a red-dot check
 DOT_ROTARY_TRAVEL = 290.0    # head Z for moves across the rotary
-DOT_CALIB_SPREAD = 2.0       # mm the dot may wander over flat paper across the calibration heights
+DOT_CALIB_SPREAD = 8.0       # mm the dot may wander over flat paper across the calibration heights: the
+                             # default ray is one module's, and 3 degrees of difference is 5 mm over 80 mm
+DOT_CALIB_BEND = 0.5         # mm the dot may leave a straight line against the head's height
 DOT_Z_FEED = 1500                       # Z travel between readings (the close-up settle uses the same)
 DOT_MAP_Z = 100.0                       # a red-dot map reads every point from here (surfaces up to ~35 mm)
 DOT_MAP_MAX_POINTS = 120
@@ -1290,6 +1292,17 @@ class LaserHeightProbePlugin(
         xs = [q["dot_b"][0] for q in samples]
         ys = [q["dot_b"][1] for q in samples]
         spread = max(max(xs) - min(xs), max(ys) - min(ys))
+        # ... and whatever its angle, from flat paper the light's path is straight: the dot's place
+        # relative to the head is a line in Z (measured 2026-12-01: 0.09 mm off one over 100 mm)
+        import numpy
+        zz = numpy.array([q["z"] for q in samples])
+        bend = max(float(numpy.abs(r - numpy.polyval(numpy.polyfit(zz, r, 1), zz)).max())
+                   for r in (numpy.array([q["rel"][0] for q in samples]), numpy.array([q["rel"][1] for q in samples]))) \
+            if len(samples) >= 3 else 0.0
+        if spread <= DOT_CALIB_SPREAD and bend > DOT_CALIB_BEND:
+            raise ValueError("the red dot's path bends by %.1f mm across the heights: something taller is "
+                             "catching the light on its way in from the +X side. Calibrate where nothing "
+                             "stands within about %.0f mm to the right of the spot" % (bend, max(zs) * 0.75))
         if spread > DOT_CALIB_SPREAD:
             raise ValueError("the red dot moved %.1f mm across the heights (X%.1f..%.1f): something taller "
                              "is catching the light on its way in from the +X side. Calibrate where "
