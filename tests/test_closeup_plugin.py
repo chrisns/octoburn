@@ -910,6 +910,18 @@ def test_a_red_dot_calibration_whose_dot_wanders_is_refused(module, tmp_path):
     p._dot_read = _calib_reads(0.1)
     out = p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
     assert out["ok"] and len(out["samples"]) == 5
+    p._dot_read = _calib_reads(5.0)                               # a module whose light leaves 3 degrees off the default
+    assert p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))["ok"]
+    straight = _calib_reads(0.1)
+
+    def kinked(config, ctx, model, dm, target, z, h):
+        r = straight(config, ctx, model, dm, target, z, h)
+        if z == 140.0:
+            r["dot_b"] = [r["dot_b"][0] + 1.5, r["dot_b"][1]]     # the light met something on its way in
+        return r
+    p._dot_read = kinked
+    with pytest.raises(ValueError, match="bends by"):
+        p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
 
 
 def test_obstacles_are_marked_cleared_filtered_and_learned_from_red_dot_maps(module, tmp_path):
