@@ -417,6 +417,7 @@ class Bridge(object):
             marker = job_marker(line)
             if marker is not None:
                 self.job = marker
+                self.job_armed = False                         # a new job: its first burn checks the arm
                 why = self._head_mismatch() if self.context is not None and not self.error else None
                 if why:
                     self._alarm(why)
@@ -424,6 +425,7 @@ class Bridge(object):
                 return
             if line.strip().upper() == "M2":
                 self.job = None                                # LightBurn's end of job
+                self.job_armed = False
             if self.context is None:
                 if _MOTION.search(line.split(";", 1)[0].upper()):
                     self._need_context()
@@ -504,8 +506,15 @@ class Bridge(object):
                 self.emitter.check_burn(self.emitter.machine(mv)[0])
             mv = dict(mv, fire=False, power=0.0)               # same path and timing, beam off
         if mv["fire"]:
-            if self.state() == "Idle":
-                self.job_armed = False                         # a new job: check the arm again
+            if self.state() == "Idle" and self.job is None:
+                # a new job: check the arm again. A job that named itself (its Start GCode marker)
+                # is one job until its M2: its queue running dry for a moment does not end it
+                self.job_armed = False
+            if self.context.laser_until is None:
+                # disarmed since (the door opened, Disarm, the link guard): the hold is for a
+                # timer that runs out mid-job, never for a disarm (2026-12-02: a job started 11
+                # minutes after the door disarmed the laser burned for 29 s before this noticed)
+                self.job_armed = False
             if not self.job_armed:
                 ok, why = self.context.laser_armed()
                 if ok:
