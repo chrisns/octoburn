@@ -267,3 +267,4 @@ def test_the_10w_hood_meets_the_bed_ten_millimetres_below_focus():
     # at focus, so it meets the bare bed at trigger + offset - 10.
     assert cal.hood_touch_z(13.61, 8.6) == pytest.approx(12.21)
     assert cal.hood_touch_z(13.61, 8.6) + cal.FOCAL_10W == pytest.approx(13.61 + 8.6)
+    assert cal.hood_touch_z(31.95, 5.75, 2.0) == pytest.approx(35.7)      # a nozzle 2 mm above focus
