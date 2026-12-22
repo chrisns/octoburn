@@ -209,7 +209,11 @@ class Reader(object):
         n = self.n
         m = _LAYER_SPEED.search(raw)
         if m:
-            self.layer_speed = float(m.group(1)) * (60.0 if m.group(2).lower() == "s" else 1.0)
+            try:
+                speed = float(m.group(1)) * (60.0 if m.group(2).lower() == "s" else 1.0)
+            except ValueError:
+                raise TranslateError("line %d: cannot read the layer's speed in %r" % (n, raw.strip()))
+            self.layer_speed = speed if speed > 0 else None       # none given: F says it
         line = _PAREN.sub(" ", raw.split(";", 1)[0]).strip()
         if not line or line.upper().startswith("M112"):
             return None                                       # blank, or the profile's guard
@@ -282,6 +286,8 @@ class Reader(object):
         fire = self.g == 1 and self.laser_on and self.power > 0
         minutes = None
         if self.g == 1 and pu is not None:
+            if self.feed is not None and not self.feed > 0:
+                raise TranslateError("line %d: F%g is not a feed rate" % (n, self.feed))
             du, dv = abs(self.u - pu), abs(self.v - pv)
             surf = self._surface(du, dv)
             if fire and self.layer_speed:
