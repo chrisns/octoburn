@@ -101,6 +101,10 @@ def job_marker(line):
     return dict(head=fields.get("head") or None, mode=mode.lower() if mode else None, dia=dia)
 
 
+# OctoPrint writes a line once the one before it has its "ok", and an M400 gets that when the head has
+# arrived. So the second one going out proves the burn is over. The time estimate does not: it can be
+# seconds early (a G0 counts as nothing), and then an opening door found nothing to stop.
+_DRAINED = ["M400", "M400"]
 _SETS_BEAM = re.compile(r"M0*[34](?![\d.])|S\s*[\d.]")
 _ENDS_JOB = re.compile(r"M0*2(?![\d.])")            # M2, M02, "M5 M2": never M2002
 
@@ -274,7 +278,7 @@ class GrblSession(object):
         u = s.upper()
         try:
             if u.startswith("$"):
-                return self._dollar(s, u)
+                return self._dollar(s, u, lambda: gen is None or self.current(gen))
             self.backend.gcode(s, lambda: gen is None or self.current(gen))
             return "ok"
         except BridgeError as exception:
@@ -291,7 +295,7 @@ class GrblSession(object):
             self.backend.fail("could not handle %r" % s[:60])
             return "error:%d" % ERR_UNSUPPORTED
 
-    def _dollar(self, s, u):
+    def _dollar(self, s, u, still_current=lambda: True):
         if u == "$$":
             return "\r\n".join("%s=%s" % kv for kv in SETTINGS) + "\r\nok"
         if u == "$I":
@@ -307,7 +311,7 @@ class GrblSession(object):
             self.backend.home()
             return "ok"
         if u.startswith("$J="):
-            self.backend.jog(s[3:])
+            self.backend.jog(s[3:], still_current)
             return "ok"
         return "error:%d" % ERR_SETTING
 
@@ -342,6 +346,7 @@ class Bridge(object):
         self.paused = False
         self.gen = 0
         self.pointer_lit = False                                # the Fire button holds the spot pointer on
+        self.taken = 0                                         # moves accepted, ever
         self.beam = False                                      # an M3 went to the printer and no M5 since
         self.rearm = False                                     # a pause cut a burn short: M3 S0 before the rest of it
         self.burning = False                                   # a real burn (not the pointer's) is queued or moving
@@ -413,7 +418,7 @@ class Bridge(object):
         with self.cond:
             self._pointer_off_locked()
             if self.context is not None:
-                if self.queue or self.inflight or self.paused or self.jogging:
+                if self.queue or self.inflight or self.paused or self.jogging or self.burning:
                     self._stop_locked()                # something is still being sent: stop it
                 else:
                     # nothing left to send: no quickstop. The job's last moves (LightBurn's finish
@@ -490,6 +495,8 @@ class Bridge(object):
                 raise BridgeError(ERR_LOCKED, str(exception))
             return
         with self.cond:
+            if not still_current():                            # a Stop overtook it on the way here
+                raise Reset()
             self.last_input = self.clock()
             marker = job_marker(line)
             if marker is not None:
@@ -526,6 +533,7 @@ class Bridge(object):
                 raise BridgeError(ERR_UNSUPPORTED, message)
             self._wait_room(gen, still_current)
 
+    STARVED_S = 2.5            # no line for this long and nothing waiting: LightBurn is not coming back soon
     # A marked job quiet for longer than this has its arm checked again. The longest silence inside
     # 33.7 hours of streamed jobs was 2.1 s.
     JOB_HOLD_GAP_S = 10.0
@@ -566,6 +574,8 @@ class Bridge(object):
         mv = self.reader.feed_line(line)
         if was_on and not self.reader.laser_on:
             self._enqueue(["M5"], None, 0.0, "off")             # LightBurn's own M5
+            if self.burning:
+                self._enqueue(_DRAINED, None, 0.0, "off")
             self.pointer_lit = False
             self.emitter.laser_off()
         pointer = self._pointer_expired_locked()
@@ -705,8 +715,10 @@ class Bridge(object):
         if self.log:
             self.log.warning("GRBL bridge alarm: %s", message)
 
-    def jog(self, text):
+    def jog(self, text, still_current=lambda: True):
         with self.cond:
+            if not still_current():
+                raise Reset()
             self._refuse_if_locked()
             self.last_input = self.clock()
             self._need_context()
@@ -732,7 +744,7 @@ class Bridge(object):
             self.reader.u, self.reader.v = mv["u"], mv["v"]   # the next move starts here
             self.jogging = True
             self._enqueue_move(lines, mv)
-            self._wait_room(gen, lambda: True)
+            self._wait_room(gen, still_current)
 
     def _target(self):
         """The LightBurn (u, v) the next move starts from."""
@@ -745,12 +757,13 @@ class Bridge(object):
             if self.paused:
                 return
             self.paused = True
+            rearm = self.beam                                  # a burn's; the pointer's M5 below clears it
             self._pointer_dark_locked()
             if self.context is not None:
                 # Always an M5, once the planner drains: the job's own may be waiting in the queue
                 # behind burns that will not go out now, and the firmware holds the last power until
                 # one comes. The burn lines still queued need the laser on again: see resume.
-                self.rearm = self.beam
+                self.rearm = rearm
                 self._m5_now_locked()
             self.cond.notify_all()
 
@@ -846,12 +859,15 @@ class Bridge(object):
         self._resync()
 
     def _resync(self):
+        taken = self.taken
         try:
             where = self.sender.position()
         except Exception:                                      # noqa: BLE001
             where = None
         with self.cond:
             self.machine_z = where[2] if where is not None else None
+            if self.taken != taken:
+                return                                         # moves taken meanwhile start from where they know
             if where is not None and self.context is not None:
                 if self.pointer and self.pointer["kind"] == "cross":
                     # the head sits -dx, -dy off so the cross is where LightBurn put the beam
@@ -863,6 +879,7 @@ class Bridge(object):
     # -- queue ---------------------------------------------------------------
 
     def _enqueue_move(self, lines, mv):
+        self.taken += 1
         g1 = [l for l in lines if l.startswith("G1") or l.startswith("G0")]
         sec = ((mv.get("minutes") or 0.0) * 60.0) / max(1, len(g1))
         for line in lines:
@@ -912,9 +929,13 @@ class Bridge(object):
         e = self.emitter
         if e is None or not e.armed or self.queue or self.paused:
             return
-        now = self.clock()
-        if now - self.last_input >= self.starve_s and self.busy_until - now <= self.low_water_s:
+        now, quiet = self.clock(), self.clock() - self.last_input
+        # Near the end of what was sent; or, since that is an estimate that can be many seconds late,
+        # quiet for so long with nothing left to send. The M5 waits for the moves before it either way.
+        if quiet >= self.starve_s and self.busy_until - now <= self.low_water_s or \
+                quiet >= self.STARVED_S and not self.inflight:
             self._m5_now_locked()
+            self._enqueue(_DRAINED, None, 0.0, "off")
             e.laser_off()
             if self.log:
                 self.log.info("GRBL bridge: LightBurn went quiet after a burn: M5 sent")

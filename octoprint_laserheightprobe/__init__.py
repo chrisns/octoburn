@@ -1668,6 +1668,7 @@ class LaserHeightProbePlugin(
         why = rotary_mismatch(mode, self._bridge.run(["M114"], 30.0))
         if why:
             raise ValueError(why)
+        opens = self._door_opens
         if data.get("laser"):
             self._door_check()
             self._laser_on_head()
@@ -1743,7 +1744,7 @@ class LaserHeightProbePlugin(
             describe = context.describe
         self._grbl.set_context(context)
         if laser_until:
-            self._armed_with_the_door_shut(context)
+            self._armed_with_the_door_shut(context, opens)
         self._log_line("LightBurn bridge: %s%s." % (describe, ", LASER ARMED for %d min"
                                                     % config["bridge_arm_minutes"] if laser_until else ""))
         return dict(ok=True, mode=mode, describe=describe, laser=bool(laser_until))
@@ -1801,7 +1802,7 @@ class LaserHeightProbePlugin(
                 self._log_line("Enclosure door opened: laser disarmed.")
                 self._plugin_manager.send_plugin_message(self._identifier, dict(
                     type="refused", message="The enclosure door opened: the laser is disarmed. Shut it and arm again."))
-            if getattr(self._grbl, "burning", False):
+            if hasattr(self._grbl, "door_opened"):
                 # not here: this is the serial thread, and the stop reads the position back over it
                 threading.Thread(target=self._door_stop, name="laserheightprobe-door-stop", daemon=True).start()
 
@@ -1814,15 +1815,15 @@ class LaserHeightProbePlugin(
             self._log_line("Enclosure door opened mid-burn: the burn was stopped.")
             bridge.resync()
 
-    def _armed_with_the_door_shut(self, context):
-        """After arming: the door may have opened since _door_check asked. Disarm again and refuse."""
-        if self._door_opens != self._door_asked:
+    def _armed_with_the_door_shut(self, context, opens):
+        """After arming: the door may have opened since _door_check asked (opens: the count before it
+        did). Disarm again and refuse."""
+        if self._door_opens != opens:
             context.laser_until = None
             raise ValueError("the enclosure door opened while the laser was being armed: shut it and arm again")
 
     def _door_check(self):
         """Refuse while the enclosure door is open (M1010). No enclosure: allowed."""
-        self._door_asked = self._door_opens
         state = gcode.enclosure_door(self._bridge.run(["M1010"], 30.0))
         if state is not None:
             self._door = (time.time(), state)
@@ -3220,20 +3221,27 @@ class LaserHeightProbePlugin(
             raise ValueError("pick a bridge mode first")
         config = self._checked_loose()
         if data.get("laser"):
+            opens = self._door_opens
             self._door_check()
             self._laser_on_head()
+            # A burn must not start with the crosshair's shift on the head, nor with Fire held.
+            self._grbl.set_pointer(None)
             context = self._grbl.context
             if context is None:
                 raise ValueError("the bridge mode was turned off while the laser was being armed: pick it again")
             context.laser_until = time.monotonic() + 60.0 * config["bridge_arm_minutes"]
-            self._armed_with_the_door_shut(context)
+            self._armed_with_the_door_shut(context, opens)
             self._log_line("LightBurn bridge: LASER ARMED for %d min." % config["bridge_arm_minutes"])
         else:
             self._grbl.context.laser_until = None
-            busy = self._grbl.state() != "Idle" or self._grbl.pointer_lit
+            busy = self._grbl.burning or self._grbl.state() not in ("Idle", "Alarm")
             if busy:
-                # queued burn lines, and the firmware's last power, would keep the beam on: stop now
-                self._grbl.reset()
+                # queued burn lines, and the firmware's last power, would keep the beam on: stop now.
+                # As an alarm: LightBurn goes on sending, and after a plain stop its relative moves
+                # were read as absolute and sent the head to the corner.
+                self._grbl.fault("the laser was disarmed in OctoPrint mid-job: stopped, beam off. Press Stop in LightBurn")
+            else:
+                self._grbl.set_pointer(None)
             self._log_line("LightBurn bridge: laser disarmed%s." % (": the running job was stopped, beam off" if busy else ""))
         return dict(ok=True, laser=bool(data.get("laser")))
 
