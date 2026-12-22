@@ -208,3 +208,83 @@ def test_a_quickstop_ends_the_wait_for_motion_that_will_not_run():
         g.received(" T:21.0 /0.0")
         g.step()
     assert acts == ["fake_ack"]
+
+
+def _guarded():
+    clock, acts = Clock(), []
+    g = linkguard.LinkGuard(fake_ack=lambda: acts.append("fake_ack"), stop=lambda: acts.append("stop"),
+                            power_off=lambda: acts.append("power"), clock=clock)
+
+    def wait(seconds, talking=True):
+        for i in range(int(round(seconds * 10))):
+            clock.t += 0.1
+            if talking and i % 20 == 19:
+                g.received(" T:21.0 /0.0")
+            g.step()
+    return g, acts, wait
+
+
+def _burn(g):
+    for line in ("G0 X0 Y0 F600", "M3 S0", "G1 X300 S200 F600"):          # 30 s
+        g.sent(line)
+        g.received("ok")
+
+
+def test_a_lost_ok_of_the_quickstop_does_not_keep_the_beam_on():
+    g, acts, wait = _guarded()
+    _burn(g)
+    g.sent("M410")
+    wait(4)
+    assert acts == ["fake_ack"]
+    g.sent("M5")                                                         # and its ok is lost as well
+    wait(4)
+    assert acts == ["fake_ack", "fake_ack"]
+
+
+def test_a_lost_ok_of_fires_m3_lets_the_release_through():
+    g, acts, wait = _guarded()
+    g.sent("M3 S10")
+    wait(14)
+    assert acts == []
+    wait(4)
+    assert acts == ["fake_ack"]
+
+
+def test_a_printer_that_dies_during_an_m5_loses_its_power_and_one_that_dies_dark_does_not():
+    g, acts, wait = _guarded()
+    _burn(g)
+    g.sent("M5")
+    wait(4)
+    wait(60, talking=False)
+    assert acts == ["stop", "power"]                                     # never "it kept talking"
+    g, acts, wait = _guarded()
+    _burn(g)
+    g.sent("M5")
+    wait(30)
+    g.received("ok")
+    g.sent("M400")
+    wait(60, talking=False)
+    assert acts == []
+
+
+def test_a_second_late_ok_waits_longer_and_never_cuts_the_power():
+    g, acts, wait = _guarded()
+    g.sent("G1 X10 F600")
+    g.received("ok")
+    g.sent("M400")
+    wait(20)
+    g.sent("M400")
+    wait(50)
+    assert acts == ["fake_ack"]
+    wait(20)
+    assert acts == ["fake_ack", "fake_ack"]
+
+
+def test_the_power_can_be_cut_a_second_time():
+    g, acts, wait = _guarded()
+    for _ in range(2):
+        _burn(g)
+        g.sent("G1 X301 S200 F600")
+        wait(90, talking=False)
+        g.received("ok")                                                 # switched on again by hand
+    assert acts == ["stop", "power"] * 2

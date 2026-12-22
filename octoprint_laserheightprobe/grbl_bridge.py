@@ -683,14 +683,15 @@ class Bridge(object):
         self.emitter.start_z = self.machine_z
         return self.emitter.preamble()
 
-    def fault(self, message):
+    def fault(self, message, resync=True):
         """Stop and hold an alarm from outside the stream (the link guard, Disarm): LightBurn's next
         line gets an error and its job ends; a reset (LightBurn's Stop, or its disconnect) clears it."""
         with self.cond:
             self._pointer_off_locked()
             self._alarm(message)
             self.cond.notify_all()
-        self._resync()
+        if resync:
+            self._resync()
 
     def fail(self, message):
         """A line that broke the bridge somewhere gcode() does not cover: stop and hold an alarm."""
@@ -818,6 +819,9 @@ class Bridge(object):
         """LightBurn's Stop (0x18), or a disconnect. Also clears an alarm and the pointer."""
         with self.cond:
             self._pointer_off_locked()
+            if self.context is None and not self.error and not self.queue and not self.inflight:
+                self.gen += 1                                  # no mode picked: what the printer does is not ours
+                return
             self._stop_locked()
             self.error = None
         self._resync()

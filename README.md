@@ -749,7 +749,7 @@ sending hook drops older lines still queued, then M410 and M5. Pause stops feedi
 because the firmware leaves the PWM on when its queue runs dry; Resume sends "M3 S0" first, so the lines
 that were waiting burn. A pause of any length keeps the job's arm: whoever presses Resume is taken to be
 there. Opening the door, or Disarm, stops a burn as an alarm. The limit of every stop: the firmware reads
-M410 in turn, so once an M5 is in its hands the moves planned before it (16 at most) finish burning. If LightBurn goes quiet after a
+M410 in turn, so once an M5 is in its hands the moves planned before it (16, and the few lines already handed over) finish burning. If LightBurn goes quiet after a
 burn the bridge sends M5 itself.
 
 Proven 2026-11-17 on the A350, laser off: Frame traced the outline at focus height, and the 40 mm
@@ -778,7 +778,8 @@ The link guard watches every line sent and received:
    queue is dropped, then M410 (quick stop) and M5. The LightBurn bridge raises an alarm, so
    LightBurn's job ends. LightBurn's Stop clears it.
    An `M5` or `M400` gets longer, 15 s past the end of the motion, because its `ok` comes only when
-   the head has arrived; after that its `ok` is faked too, or nothing would ever be sent again.
+   the head has arrived; after that its `ok` is faked too, or nothing would ever be sent again. A quick stop's own lost `ok` is
+   faked after `link_ok_s`, so the M5 behind it always goes out.
 3. If no real `ok` follows within `link_power_s`, the guard turns off `emergency_power_switch`,
    when one is set.
 
