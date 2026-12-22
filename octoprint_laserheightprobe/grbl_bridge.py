@@ -241,6 +241,14 @@ class GrblSession(object):
                 self.log.info("GRBL bridge refused %r: %s", s, exception.message)
             return "[MSG:%s]\r\nerror:%d" % (exception.message.replace("\r", " ").replace("\n", " "),
                                              exception.code)
+        except Reset:
+            raise
+        except Exception:                                      # noqa: BLE001
+            # This thread must live: without it no later line is read, an M5 included
+            if self.log:
+                self.log.exception("GRBL bridge: could not handle %r", s)
+            self.backend.fail("could not handle %r" % s[:60])
+            return "error:%d" % ERR_UNSUPPORTED
 
     def _dollar(self, s, u):
         if u == "$$":
@@ -468,6 +476,13 @@ class Bridge(object):
                 code = exception.code if isinstance(exception, BridgeError) else ERR_UNSUPPORTED
                 self._alarm(message)
                 raise BridgeError(code, message)
+            except Exception as exception:                     # noqa: BLE001 - a bug, or a line nobody foresaw
+                # The same as a refusal: carrying on after half a line would burn from a wrong state
+                if self.log:
+                    self.log.exception("GRBL bridge: could not handle %r", line)
+                message = "could not handle %r (%s)" % (line[:60], type(exception).__name__)
+                self._alarm(message)
+                raise BridgeError(ERR_UNSUPPORTED, message)
             self._wait_room(gen, still_current)
 
     # A marked job quiet for longer than this has its arm checked again. The longest silence inside
@@ -619,6 +634,13 @@ class Bridge(object):
             self._alarm(message)
             self.cond.notify_all()
         self._resync()
+
+    def fail(self, message):
+        """A line that broke the bridge somewhere gcode() does not cover: stop and hold an alarm."""
+        with self.cond:
+            if not self.error:
+                self._pointer_off_locked()
+                self._alarm(message)
 
     def door_opened(self, message):
         """The enclosure door opened. A burn in progress is stopped and held in alarm, what is queued
