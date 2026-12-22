@@ -745,8 +745,11 @@ Stop waits behind little. Z follows the measured top and runout, and X follows
 the eccentric centre (ROT_SIGN), so the beam stays on the true top. Safety: a refused stream line
 latches Alarm, which stops, sends M5 and refuses until LightBurn's Stop. The arm is checked at a
 job's first burn and held for that job. Stop (0x18) or a disconnect drops the queue, OctoPrint's
-sending hook drops older lines still queued, then M410 and M5. Pause stops feeding and sends M5,
-because the firmware leaves the PWM on when its queue runs dry. If LightBurn goes quiet after a
+sending hook drops older lines still queued, then M410 and M5. Pause stops feeding and always sends M5,
+because the firmware leaves the PWM on when its queue runs dry; Resume sends "M3 S0" first, so the lines
+that were waiting burn. A pause of any length keeps the job's arm: whoever presses Resume is taken to be
+there. Opening the door, or Disarm, stops a burn as an alarm. The limit of every stop: the firmware reads
+M410 in turn, so once an M5 is in its hands the moves planned before it (16 at most) finish burning. If LightBurn goes quiet after a
 burn the bridge sends M5 itself.
 
 Proven 2026-11-17 on the A350, laser off: Frame traced the outline at focus height, and the 40 mm
