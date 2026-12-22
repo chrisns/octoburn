@@ -620,6 +620,20 @@ class Bridge(object):
             self.cond.notify_all()
         self._resync()
 
+    def door_opened(self, message):
+        """The enclosure door opened. A burn in progress is stopped and held in alarm, what is queued
+        and what the printer has planned with it: refusing the next burn line would let all of that
+        burn first. True when it stopped one. Framing and the pointer carry on. The caller reads the
+        position again (resync), away from the serial thread."""
+        with self.cond:
+            self.job_armed = False                             # whatever comes next asks for the arm
+            if not self.burning or self.error:
+                return False
+            self._pointer_off_locked()
+            self._alarm(message)
+            self.cond.notify_all()
+            return True
+
     def _alarm(self, message):
         """A refusal in the middle of a stream: whatever follows would be drawn from a position
         LightBurn did not mean, so stop, laser off, and refuse everything until a reset."""
