@@ -458,6 +458,11 @@ class Bridge(object):
             return "Jog" if self.jogging else "Run"
         return "Idle"
 
+    def at_rest(self):
+        """Nothing running, paused or waiting: a connection may be closed without ending a job."""
+        with self.cond:
+            return self.state() in ("Idle", "Alarm") and not self.burning
+
     def lock_out(self, reason):
         """The plugin moves the head itself (a close-up): refuse LightBurn's motion until released."""
         with self.cond:
@@ -533,7 +538,7 @@ class Bridge(object):
                 raise BridgeError(ERR_UNSUPPORTED, message)
             self._wait_room(gen, still_current)
 
-    STARVED_S = 2.5            # no line for this long and nothing waiting: LightBurn is not coming back soon
+    STARVED_S = 4.0            # no line for this long and nothing waiting: LightBurn is not coming back soon
     # A marked job quiet for longer than this has its arm checked again. The longest silence inside
     # 33.7 hours of streamed jobs was 2.1 s.
     JOB_HOLD_GAP_S = 10.0
@@ -678,8 +683,8 @@ class Bridge(object):
         return self.emitter.preamble()
 
     def fault(self, message):
-        """Stop and hold an alarm from outside the stream (the link guard): LightBurn's next line
-        gets an error and its job ends; a reset (LightBurn's Stop, or disarming in OctoPrint) clears it."""
+        """Stop and hold an alarm from outside the stream (the link guard, Disarm): LightBurn's next
+        line gets an error and its job ends; a reset (LightBurn's Stop, or its disconnect) clears it."""
         with self.cond:
             self._pointer_off_locked()
             self._alarm(message)

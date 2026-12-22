@@ -47,7 +47,7 @@ from .settings import DEFAULTS, SettingsError, routine_config
 __plugin_name__ = "OctoBurn"
 __plugin_pythoncompat__ = ">=3.7,<4"
 
-BRIDGE_SILENT_S = 30.0      # a LightBurn silent this long gives way to one that connects (it asks every second)
+BRIDGE_SILENT_S = 30.0      # an idle LightBurn silent this long gives way to one that connects
 LAST_FILE = "last_results.json"
 HERE_FILE = "here_results.json"
 # The rotary's angle frame across power cycles (head swaps): object angle = firmware B + shift.
@@ -1072,9 +1072,9 @@ class LaserHeightProbePlugin(
             if self._grbl.context is not None:
                 self._grbl.context.laser_until = None
             # an alarm, not a quiet reset: LightBurn's next line is refused and its job ends instead of
-            # waiting for ever; disarming (or LightBurn's Stop) clears it
+            # waiting for ever; LightBurn's Stop clears it
             self._grbl.fault("the printer stopped answering mid-burn: the link guard stopped it, beam off. "
-                             "Disarm in OctoPrint (or press Stop) to clear")
+                             "Press Stop in LightBurn to clear")
         self._printer.commands(["M5"])
 
     def _link_power_off(self):
@@ -1536,10 +1536,13 @@ class LaserHeightProbePlugin(
                 self._logger.warning("LightBurn bridge: refused %s (not in bridge_allow)", addr[0])
                 conn.close()
                 continue
-            if self._grbl_client == addr[0] and time.monotonic() - self._grbl_heard > BRIDGE_SILENT_S:
-                # LightBurn asks for the status every second, so that connection is dead (its computer
-                # slept, or the network dropped it without a goodbye). Without this it would hold the
-                # only place until OctoPrint restarts, and LightBurn's Stop could not get in.
+            if self._grbl_client == addr[0] and self._grbl.at_rest() \
+                    and time.monotonic() - self._grbl_heard > BRIDGE_SILENT_S:
+                # An idle LightBurn asks for the status every second, so that connection is dead (its
+                # computer slept, or the network dropped it without a goodbye). Without this it would
+                # hold the only place until OctoPrint restarts. Never while a job runs or is paused:
+                # LightBurn is silent for half a minute then, and any program on its computer that
+                # connects would end the burn. Disarm in OctoPrint stops such a job and frees the place.
                 self._log_line("LightBurn connects again: the silent connection before it is closed.")
                 self._bridge_drop()
             if self._grbl_client is not None:
@@ -1856,6 +1859,8 @@ class LaserHeightProbePlugin(
             self._grbl.set_pointer(None)
             self._log_line("LightBurn bridge: pointer off.")
             return dict(ok=True, pointer=None)
+        if self._grbl.context.laser_armed()[0] or self._grbl.job_armed:
+            raise ValueError("the laser is armed: disarm it before using the pointer")
         config = self._checked_loose()
         d = self._laser_on_head()
         if data.get("cross_only") and d["toolhead"] not in config_module.CROSSHAIR:
@@ -3221,6 +3226,9 @@ class LaserHeightProbePlugin(
             raise ValueError("pick a bridge mode first")
         config = self._checked_loose()
         if data.get("laser"):
+            if self._grbl.state() not in ("Idle", "Alarm") and not self._grbl.job_armed:
+                # a stream sent unarmed (a frame, a preview with the pointer) would start burning half-way
+                raise ValueError("the head is still moving: arm the laser once LightBurn is idle")
             opens = self._door_opens
             self._door_check()
             self._laser_on_head()

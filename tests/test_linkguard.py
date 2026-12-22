@@ -171,3 +171,40 @@ def test_the_queue_estimate_counts_only_the_moves_the_firmware_can_hold():
     for k in range(200):                      # 200 x 0.4 s of moves sent in a burst
         g.sent("G1 X%.1f S10 F1500" % (10.0 * (k + 1)))
     assert g.busy_until - clock.t <= linkguard.PLANNER_MOVES * 0.4 + 1e-6
+
+
+def test_a_lost_ok_of_an_m5_or_m400_is_faked_long_after_the_head_arrived():
+    for cmd in ("M5", "M400"):
+        clock, acts = Clock(), []
+        g = linkguard.LinkGuard(fake_ack=lambda: acts.append("fake_ack"), stop=lambda: acts.append("stop"), clock=clock)
+        for line in ("G0 X0 Y0 F600", "G1 X100 S200 F600"):           # 10 s of motion
+            g.sent(line)
+            g.received("ok")
+        g.sent(cmd)
+        for _ in range(240):
+            clock.t += 0.1
+            g.received(" T:21.0 /0.0")
+            g.step()
+        assert acts == [], cmd                                        # 24 s: the head has 10 of them
+        for _ in range(20):
+            clock.t += 0.1
+            g.received(" T:21.0 /0.0")
+            g.step()
+        assert acts == ["fake_ack"], cmd
+
+
+def test_a_quickstop_ends_the_wait_for_motion_that_will_not_run():
+    clock, acts = Clock(), []
+    g = linkguard.LinkGuard(fake_ack=lambda: acts.append("fake_ack"), stop=lambda: acts.append("stop"), clock=clock)
+    g.sent("G0 X0 Y0 F600")
+    g.received("ok")
+    g.sent("G1 X300 S200 F600")                                       # 30 s
+    g.received("ok")
+    g.sent("M410")
+    g.received("ok")
+    g.sent("G1 X301 S200 F6000")
+    for _ in range(25):
+        clock.t += 0.1
+        g.received(" T:21.0 /0.0")
+        g.step()
+    assert acts == ["fake_ack"]
