@@ -770,7 +770,7 @@ def test_a_job_with_a_marker_holds_its_arm_until_its_m2_even_if_the_queue_runs_d
     clock.t += 901                                     # the arm expires...
     while bridge.pump():
         pass
-    c.t += 3600                                        # ... and the bridge's queue has run dry
+    c.t = bridge.busy_until + 5                        # ... and the bridge's queue has run dry
     assert bridge.state() == "Idle"
     assert session.handle("G1 X70S100F1200") == "ok"    # the same job carries on
     session.handle("M2")
