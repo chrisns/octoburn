@@ -539,8 +539,9 @@ class Bridge(object):
             self._wait_room(gen, still_current)
 
     STARVED_S = 4.0            # no line for this long and nothing waiting: LightBurn is not coming back soon
-    # A marked job quiet for longer than this has its arm checked again. The longest silence inside
-    # 33.7 hours of streamed jobs was 2.1 s.
+    # A marked job at rest for longer than this has its arm checked again (a job streams without gaps:
+    # in 33.7 hours of serial logs with motion streaming the longest silence was 2.1 s). A job whose
+    # arm has not run out carries on whatever the gap.
     JOB_HOLD_GAP_S = 10.0
     FRAME_GAP_S = 2.5          # a pause this long between moves ends a stream (a frame or a job)
 
@@ -694,7 +695,7 @@ class Bridge(object):
     def fail(self, message):
         """A line that broke the bridge somewhere gcode() does not cover: stop and hold an alarm."""
         with self.cond:
-            if not self.error:
+            if self.context is not None and not self.error:    # no mode picked: nothing of ours is running
                 self._pointer_off_locked()
                 self._alarm(message)
 

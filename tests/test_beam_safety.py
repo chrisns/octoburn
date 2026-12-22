@@ -553,3 +553,21 @@ def test_a_stop_while_a_line_waits_for_room_leaves_no_alarm():
     with pytest.raises(gb.Reset):
         session.handle("G1 X60 S200 F1200")
     assert bridge.state() == "Idle" and bridge.error is None and sender.urgent_lines == ["M410"]
+
+
+def test_a_broken_line_with_no_mode_picked_stops_nothing():
+    clock, ctx, sender, bridge, session = tb.flat_rig()
+    bridge.set_context(None)
+    sender.lines[:], sender.urgent_lines[:] = [], []
+    assert session.handle("\x00too long") == "error:14"
+    assert bridge.state() == "Idle" and sender.lines == [] and sender.urgent_lines == []
+
+
+def test_turning_the_bridge_off_clears_an_alarm(module, tmp_path):
+    p = tp._armed_flat(module, tmp_path)
+    p._grbl.fault("a fault")
+    p._api_bridge_mode(dict(mode="off"))
+    assert p._grbl.state() == "Idle"
+    p._grbl.error = "left over with no mode"
+    p._api_bridge_mode(dict(mode="off"))
+    assert p._grbl.state() == "Idle"

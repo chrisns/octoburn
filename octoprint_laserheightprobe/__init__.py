@@ -1603,7 +1603,7 @@ class LaserHeightProbePlugin(
                 self._log_line("LightBurn disconnected (%s): stopped, laser off." % who)
 
     def _bridge_disarm(self, why):
-        if self._grbl is not None and self._grbl.context is not None:
+        if self._grbl is not None and (self._grbl.context is not None or self._grbl.error):
             self._grbl.set_context(None)
             self._log_line("LightBurn bridge disarmed: %s." % why)
 
