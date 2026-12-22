@@ -451,7 +451,7 @@ class Bridge(object):
                     self._alarm(why)
                     raise BridgeError(ERR_LOCKED, why)
                 return
-            if line.strip().upper() == "M2":
+            if _ENDS_JOB.search(bare_code(line)):
                 self.job = None                                # LightBurn's end of job
                 self.job_armed = False
             if self.context is None:
@@ -470,6 +470,9 @@ class Bridge(object):
                 raise BridgeError(code, message)
             self._wait_room(gen, still_current)
 
+    # A marked job quiet for longer than this has its arm checked again. The longest silence inside
+    # 33.7 hours of streamed jobs was 2.1 s.
+    JOB_HOLD_GAP_S = 10.0
     FRAME_GAP_S = 2.5          # a pause this long between moves ends a stream (a frame or a job)
 
     def _track(self, mv, burns):
@@ -546,9 +549,11 @@ class Bridge(object):
                 self.emitter.check_burn(self.emitter.machine(mv)[0])
             mv = dict(mv, fire=False, power=0.0)               # same path and timing, beam off
         if mv["fire"]:
-            if self.state() == "Idle" and self.job is None:
+            if self.state() == "Idle" and (self.job is None
+                                           or self.clock() - self.busy_until > self.JOB_HOLD_GAP_S):
                 # a new job: check the arm again. A job that named itself (its Start GCode marker)
-                # is one job until its M2: its queue running dry for a moment does not end it
+                # is one job until its M2: its queue running dry for a moment does not end it, but
+                # a long silence does (the M2 may never have come)
                 self.job_armed = False
             if self.context.laser_until is None:
                 # disarmed since (the door opened, Disarm, the link guard): the hold is for a
@@ -877,10 +882,11 @@ class _Context(object):
         self.dry_run = dry_run                     # every burn goes out at S0: a laser-off rehearsal
 
     def laser_armed(self):
-        if self.laser_until is None:
+        until = self.laser_until                   # read once: the door clears it from another thread
+        if until is None:
             return False, ("the laser is not armed: arm it in OctoPrint (LightBurn bridge) once the "
                            "laser module is in the bay and the work is in place")
-        if self.clock() > self.laser_until:
+        if self.clock() > until:
             return False, "the laser arm has expired: arm it again in OctoPrint"
         return True, ""
 
