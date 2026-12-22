@@ -614,3 +614,15 @@ def test_an_idle_disarm_ends_the_jobs_arm_and_frees_both_pointers(module, tmp_pa
     p._api_bridge_laser(dict(laser=False))
     assert not p._grbl.job_armed
     assert p._api_bridge_pointer(dict(on=True))["ok"]
+
+
+def test_picking_an_armed_mode_waits_for_a_stream_that_started_unarmed(module, tmp_path):
+    import time
+    p = tp._armed_flat(module, tmp_path)
+    p._door_check = lambda: None
+    before = p._grbl.context
+    p._grbl.context.laser_until = None
+    p._grbl.busy_until = time.monotonic() + 60
+    with pytest.raises(ValueError, match="still running"):
+        p._api_bridge_mode(dict(mode="flat", focus_z=30.0, laser=True))
+    assert p._grbl.context is before

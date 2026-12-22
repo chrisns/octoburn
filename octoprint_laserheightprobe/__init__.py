@@ -1748,6 +1748,9 @@ class LaserHeightProbePlugin(
             context.dry_run = True
             context.describe += " (DRY RUN: every burn at S0)"
             describe = context.describe
+        if laser_until and not self._grbl.job_armed and self._grbl.state().split(":")[0] in ("Run", "Hold"):
+            # as in _api_bridge_laser: a stream sent unarmed must not start burning half-way
+            raise ValueError("LightBurn's job is still running: arm the laser once it is idle")
         self._grbl.set_context(context)
         if laser_until:
             self._armed_with_the_door_shut(context, opens)
