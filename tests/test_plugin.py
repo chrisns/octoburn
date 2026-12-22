@@ -1832,3 +1832,118 @@ def test_the_link_guard_fakes_a_lost_ok_and_its_stop_resets_the_bridge_with_the_
     assert p._printer.fake_acks == 2 and "M5" in p._printer.sent_commands
     assert [k for _, k in p._link.events] == ["fake_ack", "stop"]
     assert p._grbl.state() == "Alarm"                         # LightBurn's next line is refused: its job ends
+
+
+# -- the door against a live burn, the API's numbers, the upgrade -----------------------------------
+
+def _armed_flat(module, tmp_path):
+    from lhp_pkg import grbl_bridge
+    import time as _t
+    rig = Rig()
+    rig.machine.rotary = False
+    rig.machine.security, rig.machine.roll = 0, 1             # on the head
+    p = make_plugin(module, rig, tmp_path)
+    p._log_line = lambda text: None
+    p._grbl = grbl_bridge.Bridge(BridgeSender())
+    p._settings.values["laser_modules"] = "10W = 5.75, 0, 0"
+    p._here = dict(points=[dict(x=100.0, y=120.0, z=20.0, machine_z=20.0, time=_t.time())], datum=0)
+    p._api_bridge_mode(dict(mode="flat"))
+    return p
+
+
+def test_the_door_stops_a_burn_without_blocking_the_serial_thread(module, tmp_path):
+    import threading
+    import time as _t
+    from lhp_pkg import grbl_bridge
+    p = _armed_flat(module, tmp_path)
+    p._grbl.context.laser_until = _t.monotonic() + 600
+    asked = threading.Event()
+
+    def position():                                           # M114's answer comes over the serial thread
+        assert threading.current_thread() is not serial
+        asked.set()
+        return None
+    serial = threading.current_thread()
+    p._grbl.sender.position = position
+    session = grbl_bridge.GrblSession(p._grbl, lambda text: None)
+    for l in ("(lhp head=10W mode=flat)", "G90", "M3", "G0 X100 Y100", "G1 X120 S200 F1200"):
+        assert session.handle(l) == "ok"
+    p._grbl.window = 1
+    p._grbl.pump()
+    assert p._grbl.queue and p._grbl.burning
+    asked.clear()
+    p._door = (_t.time(), "open")                             # known open already: a repeat still counts
+    p.gcode_received(None, "laser limit: 10")
+    assert p._grbl.context.laser_until is None                # disarmed before the line is through
+    assert asked.wait(5)
+    assert p._grbl.state() == "Alarm" and not p._grbl.queue
+    assert p._grbl.sender.urgent_lines == ["M410"] and p._grbl.sender.lines[-1][0] == "M5"
+
+
+@pytest.mark.parametrize("via", ["arm", "mode"])
+def test_a_door_opened_while_arming_leaves_it_disarmed(module, tmp_path, via):
+    import time as _t
+    p = _armed_flat(module, tmp_path)
+    real = p._laser_on_head
+
+    def slow():
+        p.gcode_received(None, "laser limit: 10")             # opened after M1010 said closed ...
+        p.gcode_received(None, "laser limit: 255")            # ... even if it is shut again by now
+        return real()
+    p._laser_on_head = slow
+    with pytest.raises(ValueError, match="door opened while"):
+        if via == "arm":
+            p._api_bridge_laser(dict(laser=True))
+        else:
+            p._api_bridge_mode(dict(mode="flat", laser=True))
+    assert p._grbl.context.laser_until is None
+    p._laser_on_head = real
+    p._api_bridge_laser(dict(laser=True))
+    assert p._grbl.context.laser_until > _t.monotonic()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), "nan", "-Infinity", "x"])
+def test_the_api_refuses_numbers_that_are_not(module, tmp_path, value):
+    p = _armed_flat(module, tmp_path)
+    before = p._grbl.context
+    with pytest.raises(ValueError, match="focus_z.*not a number"):
+        p._api_bridge_mode(dict(mode="flat", focus_z=value))
+    assert p._grbl.context is before
+
+
+def test_an_upgrade_keeps_the_old_backlash_and_a_new_install_starts_at_zero(module, tmp_path):
+    def migrated(current, stored):
+        p = make_plugin(module, Rig(), tmp_path)
+        p._identifier = "laserheightprobe"
+        writes = {}
+        p._settings.set = lambda path, value: writes.update({path[0]: value})
+        p._settings.global_get = lambda path, **kw: stored if path == ["plugins", "laserheightprobe"] else None
+        p.on_settings_migrate(p.get_settings_version(), current)
+        return writes
+    assert migrated(1, dict(esp_url="x")) == dict(bridge_backlash_x=0.52)
+    assert migrated(1, dict(bridge_backlash_x=0.0)) == {}
+    assert migrated(1, dict(bridge_backlash_x=0.4)) == {}
+    assert migrated(None, {}) == {}
+    assert migrated(2, {}) == {}
+
+
+def test_two_connections_at_once_make_one_client(module, tmp_path):
+    import socket as so
+    import time as t
+    from lhp_pkg import grbl_bridge
+    p = _armed_flat(module, tmp_path)
+    served = []
+    p._bridge_serve = lambda conn, who: served.append(who)    # its thread has not got anywhere yet
+
+    class Server(object):
+        waiting = [so.socketpair(), so.socketpair()]
+
+        def accept(self):
+            if not self.waiting:
+                raise OSError("closed")
+            return self.waiting.pop()[0], ("127.0.0.1", 1)
+    p._grbl_client = None
+    p._grbl_stop.clear()
+    p._bridge_accept(Server(), ["127.0.0.1"])
+    t.sleep(0.05)
+    assert served == ["127.0.0.1"]
