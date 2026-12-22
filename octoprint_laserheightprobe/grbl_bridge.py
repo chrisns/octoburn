@@ -40,6 +40,10 @@ import math
 
 from .rotary_gcode import _PAREN, FlatEmitter, Reader, RotaryEmitter, TranslateError
 
+# A web page on an allowed computer can make its browser connect here and send G-code in a request's
+# body. No GRBL sender starts a line with one of these; 0x16 opens a TLS handshake.
+_HTTP = re.compile(br"^\s*(?:\x16|(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|PRI) |[^\n]*\bHTTP/\d)")
+
 BANNER = "Grbl 1.1h ['$' for help]"
 TAG = "lhp-bridge"
 
@@ -142,6 +146,8 @@ class GrblSession(object):
         self.cond = threading.Condition()
         self.gen = 0
         self.alive = True
+        self.refused = False                                   # a web browser: nothing it sent was used
+        self.first = b""                                       # the first line so far, until it is known to be GRBL's
         self.worker = threading.Thread(target=self._work, name="lhp-grbl-lines")
         self.worker.daemon = True
 
@@ -161,12 +167,29 @@ class GrblSession(object):
             self.gen += 1
             self.lines.clear()
             self.cond.notify_all()
-        self.backend.disconnect()
+        if not self.refused:
+            self.backend.disconnect()                          # a refused browser must not stop anything
 
     # -- bytes in ------------------------------------------------------------
 
     def receive(self, data):
         for ch in bytearray(data):
+            if self.refused:
+                return
+            if self.first is not None:
+                self.first += bytes(bytearray([ch]))
+                if _HTTP.match(self.first):
+                    with self.cond:
+                        self.refused, self.alive = True, False
+                        self.gen += 1
+                        self.lines.clear()
+                        self.buf = b""
+                        self.cond.notify_all()
+                    if self.log:
+                        self.log.warning("GRBL bridge: refused a web request")
+                    return
+                if ch == 0x0A or len(self.first) > self.MAX_LINE:
+                    self.first = None
             if ch == 0x3F:                                     # "?"
                 self.write(self.backend.status_report() + "\r\n")
             elif ch == 0x21:                                   # "!" feed hold
