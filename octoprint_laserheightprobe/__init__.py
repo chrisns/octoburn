@@ -114,10 +114,19 @@ def _float(data, key, required=True):
         if required:
             raise ValueError("%s is missing" % key)
         return None
+    return _finite(key, value)
+
+
+def _finite(key, value):
+    """value as a number, or ValueError. Never NaN or infinity (JSON lets both through): a NaN
+    passes every "is it too high" check and would end up in a G-code line."""
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
+        number = float("nan")
+    if number != number or number in (float("inf"), float("-inf")):
         raise ValueError("%s is %r, which is not a number" % (key, value))
+    return number
 
 
 
@@ -364,7 +373,19 @@ class LaserHeightProbePlugin(
         return dict(DEFAULTS)
 
     def get_settings_version(self):
-        return 1
+        return 2
+
+    def on_settings_migrate(self, target, current):
+        """Version 2: X backlash is 0 until it is measured (it was one machine's 0.52 mm). OctoPrint does
+        not store a value equal to the default, so an install from before that never saved its 0.52:
+        write it down, or its burns would shift by half a millimetre on the upgrade."""
+        if current is None or current >= 2:
+            return                                          # a new install starts at 0
+        stored = self._settings.global_get(["plugins", self._identifier], merged=False) or {}
+        if "bridge_backlash_x" not in stored:
+            self._settings.set(["bridge_backlash_x"], 0.52)
+            self._logger.info("X backlash kept at 0.52 mm, the old default: set it to 0 if it was never "
+                              "measured on this machine")
 
     def on_settings_save(self, data):
         """Check the settings before they are saved, not after."""
@@ -580,7 +601,7 @@ class LaserHeightProbePlugin(
                            refitted=time.time(), lb=data.get("lb"))
                 self._save_json(path, new)
                 self._log_line("Red dot refitted to the new bed map from its calibration photos (c %+.3f "
-                               "mm, residual %.2f px)." % (dm.c - float(data["c"]), dm.residual_px or 0.0))
+                               "mm, residual %.2f px)." % (dm.c - _finite("c", data["c"]), dm.residual_px or 0.0))
                 return dm
             except Exception as exception:                   # noqa: BLE001 - keep the old fit
                 self._logger.warning("could not refit the red dot to the new bed map: %s", exception)
@@ -712,14 +733,14 @@ class LaserHeightProbePlugin(
         dm = self._dot_model()
         if dm is None:
             raise ValueError("calibrate the red dot first (dot_calibrate over flat paper)")
-        lb = (float(data["x"]), float(data["y"]))
+        lb = (_finite("x", data["x"]), _finite("y", data["y"]))
         o = ctx["o"]
         target = (lb[0] + o[0], lb[1] + o[1])
         self._closeup_settle(config, ctx)
         if self._grbl is not None:
             self._grbl.lock_out("measuring a height with the red dot")
         try:
-            z1 = float(data.get("z") or DOT_Z_HIGH)
+            z1 = _finite("z", data.get("z") or DOT_Z_HIGH)
             first = self._dot_read(config, ctx, model, dm, target, z1, 0.0)
             readings = [first]
             z2 = round(max(first["h"] + DOT_STANDOFF, DOT_STANDOFF), 1)
@@ -769,7 +790,7 @@ class LaserHeightProbePlugin(
         across = data.get("across")
         if across:
             # across the top at one Y: where the crest really is, sideways, in the beam's frame
-            y_at = float(data.get("y") or (surface.y_lo + surface.y_hi) / 2.0)
+            y_at = _finite("y", data.get("y") or (surface.y_lo + surface.y_hi) / 2.0)
             offsets = [float(o) for o in across][:12]
             ys = [y_at] * len(offsets)
         else:
@@ -1143,10 +1164,10 @@ class LaserHeightProbePlugin(
         if not base or base.get("machine_x") is None:
             raise ValueError("the red-dot map is built in the frame of a probed map: make one first")
         shift = (base["machine_x"] - base["x"], base["machine_y"] - base["y"])
-        x0, y0, x1, y1 = (float(data[k]) for k in ("x0", "y0", "x1", "y1"))
+        x0, y0, x1, y1 = (_finite(k, data[k]) for k in ("x0", "y0", "x1", "y1"))
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
-        step = float(data.get("step") or 40.0)
+        step = _finite("step", data.get("step") or 40.0)
         if not 10.0 <= step <= 100.0:
             raise ValueError("step %.0f mm: use 10 to 100" % step)
         nx, ny = int((x1 - x0) // step) + 1, int((y1 - y0) // step) + 1
@@ -1154,7 +1175,7 @@ class LaserHeightProbePlugin(
             raise ValueError("%d points: at most %d (a bigger step)" % (nx * ny, DOT_MAP_MAX_POINTS))
         if nx * ny < 4:
             raise ValueError("a map needs a box at least one step across both ways")
-        z = float(data.get("z") or DOT_MAP_Z)
+        z = _finite("z", data.get("z") or DOT_MAP_Z)
         o = ctx["o"]
         raw = self._map_raw()
         # points in the probed map's own terms: the surface's Z (G-code and machine) and its focus,
@@ -1261,10 +1282,10 @@ class LaserHeightProbePlugin(
         if not data.get("clear"):
             raise ValueError("confirm the spot is flat paper with nothing taller nearby (clear: true)")
         config, model, ctx = self._closeup_setup()
-        lb = (float(data["x"]), float(data["y"]))
+        lb = (_finite("x", data["x"]), _finite("y", data["y"]))
         o = ctx["o"]
         target = (lb[0] + o[0], lb[1] + o[1])
-        zs = [float(z) for z in (data.get("z") or DOT_CALIB_Z)]
+        zs = [_finite("z", z) for z in (data.get("z") or DOT_CALIB_Z)]
         if min(zs) < 90.0:
             raise ValueError("the red dot calibrates from Z90 up")
         self._closeup_settle(config, ctx)
@@ -1421,7 +1442,7 @@ class LaserHeightProbePlugin(
     def _api_purifier_test(self, data):
         """Power, fan at gear 1 for a few seconds, the firmware's report, off. For checking the
         wiring; the filter is precious, so it is capped."""
-        seconds = min(float(data.get("seconds") or 5.0), AIR_TEST_MAX_S)
+        seconds = min(_finite("seconds", data.get("seconds") or 5.0), AIR_TEST_MAX_S)
         if not self._printer.is_operational():
             raise ValueError("the printer is not connected")
         if self._air.policy.session is not None:
@@ -1628,7 +1649,7 @@ class LaserHeightProbePlugin(
             surface = rotary_gcode.Surface(self._rotary, offset)
             rotary_gcode.check_offset(offset)
             summary = self._rotary["summary"]
-            y_origin = float(data["y_origin"]) if data.get("y_origin") is not None else summary["body_from_y"]
+            y_origin = _finite("y_origin", data["y_origin"]) if data.get("y_origin") is not None else summary["body_from_y"]
             describe = ("rotary: diameter %.2f mm (LightBurn's rotary diameter and dia= must match), "
                         "body Y%.1f to Y%.1f, top Z%.3f, %s focus %+.2f, LightBurn X0 = Y%.2f" % (
                             2 * surface.r, summary["body_from_y"], summary["body_to_y"], summary["top_z"],
@@ -1644,7 +1665,7 @@ class LaserHeightProbePlugin(
                                                 max_b_feed=config.get("rotary_max_b_feed"))
         elif mode == "flat":
             if data.get("focus_z") is not None:
-                focus_z = float(data["focus_z"])
+                focus_z = _finite("focus_z", data["focus_z"])
                 source = "focus Z given"
             elif data.get("height") is not None:
                 # the bed's focus plus the work's height above the bed (0: on the bed)
@@ -2143,7 +2164,7 @@ class LaserHeightProbePlugin(
         if guess is not None and abs(guess.bed_y - config["bedcam_park_y"]) > BEDCAM_Y_TOLERANCE:
             raise ValueError("the calibration to start from was made with the bed at Y%.1f, but bedcam_park_y "
                              "is %.1f" % (guess.bed_y, config["bedcam_park_y"]))
-        search = float(data.get("search_mm") or 15.0)
+        search = _finite("search_mm", data.get("search_mm") or 15.0)
         self._bedcam_guard(config, need_model=False)
         jpeg, where = self._bedcam_park_photo(config)
         self._write_bytes(os.path.join(CLOSEUP_DIR, BEDCAM_CALIB_PHOTO_FILE), jpeg)
@@ -3030,7 +3051,7 @@ class LaserHeightProbePlugin(
         model = self._read_candidate() or self._calib_guess()
         with open(self._calib_path(session, "%03d.jpg" % n), "rb") as handle:
             img = cvio.decode(handle.read())
-        u, v = cvio.refine_cross(img, (float(data["u"]), float(data["v"])), model.f / (mark[0]["head"][2] + model.e))
+        u, v = cvio.refine_cross(img, (_finite("u", data["u"]), _finite("v", data["v"])), model.f / (mark[0]["head"][2] + model.e))
         mark[0].update(px=[u, v], auto=False)
         self._save_json(os.path.join(CLOSEUP_DIR, "calib", session, "marks.json"), marks)
         return dict(photo=n, px=[u, v])
@@ -3506,7 +3527,7 @@ class LaserHeightProbePlugin(
         from . import lbrn
         if not self._rotary:
             raise ValueError("there is no rotary measurement: run the rotary routine first")
-        y_origin = float(data["y_origin"]) if data.get("y_origin") is not None else None
+        y_origin = _finite("y_origin", data["y_origin"]) if data.get("y_origin") is not None else None
         module = self._settings.get(["selected_module"])
         text, summary = lbrn.rotary_template(self._rotary, y_origin=y_origin, module=module)
         name = "rotary-%.1fmm-%s.lbrn2" % (summary["diameter"],
@@ -3962,7 +3983,7 @@ class LaserHeightProbePlugin(
                                            data.get("module") or config["selected_module"])
         surface = rotary_gcode.Surface(self._rotary, module["focus_offset"] if module else None)
         summary = self._rotary["summary"]
-        y_origin = float(data["y_origin"]) if data.get("y_origin") is not None else summary["body_from_y"]
+        y_origin = _finite("y_origin", data["y_origin"]) if data.get("y_origin") is not None else summary["body_from_y"]
         y_sign = int(data.get("y_sign", rotary_gcode.Y_SIGN))
         b_sign = int(data.get("b_sign", rotary_gcode.B_SIGN))
         if y_sign not in (1, -1) or b_sign not in (1, -1):

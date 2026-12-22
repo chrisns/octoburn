@@ -105,7 +105,7 @@ stops a burn and what to do about it. When every line is green, you can burn.
 
    ![Armed: the red safety bar with Disarm](img/ui_burn_armed.png)
 
-   Arming lasts 30 minutes at most. Opening the door disarms it at once.
+   Arming lasts 30 minutes at most. Opening the door disarms it at once, and stops a burn that is running.
 6. **Press Start in LightBurn.** Watch it in LightBurn or OctoPrint. Disarm when you are done,
    or let it time out. Disarming mid-job stops the beam at once: OctoBurn drops the queued burn
    lines, sends a quick stop (M410) and turns the laser off (M5).
@@ -288,7 +288,9 @@ Stay with every burn. Wear goggles rated for your module's wavelength (450 nm fo
 mistakes. They do not replace you.
 
 - The laser fires only when you have **armed** it. Arming takes two clicks and lasts 30 minutes at most.
-- **Door open: no firing.** Opening the door disarms an armed laser and stops the purifier.
+- **Door open: no firing.** Opening the door disarms an armed laser and stops the purifier. A burn in
+  progress stops: the queue is dropped, the head halts, the beam goes off and LightBurn gets an alarm.
+  The job cannot carry on from there: shut the door, press Stop in LightBurn, arm again and restart it.
 - **Laser not seated: no firing.** The module reports whether it is clipped on.
 - **Obstacles.** Flat burns refuse any move at focus height whose module outline would pass over
   a known obstacle taller than the module clears.
