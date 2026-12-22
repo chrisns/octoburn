@@ -144,6 +144,25 @@ class DotModel(object):
                    data["z_range"], data.get("residual_px"), data.get("holdout"), data.get("time"))
 
 
+def surface_above_bed(dm, camera, d_bed=0.0):
+    """How far the surface the dot was calibrated on stands above the bed, in mm (0 on bare paper).
+
+    A flat top under every photo fits a straight ray and a good pinhole curve, and then every height
+    reads low by its thickness. But the curve's c is the camera's own height above that surface,
+    whatever angle the light leaves at, and the close-up camera's calibration knows its height above
+    the bed. So: put the fitted ray's dots on the bed, see them through that camera, fit c again and
+    compare. Chris's own calibration (30 Nov 2026) comes out within 0.4 mm; dot noise of 0.1 px
+    moves the answer by about 0.35."""
+    lo, hi = dm.z_range
+    zs = [lo + (hi - lo) * i / 4.0 for i in range(5)]
+    seen = []
+    for z in zs:
+        ox, oy = dm.offset(z)
+        x, y = camera.project((0.0, 0.0, z), [[ox, oy, 0.0]], d_bed)[0]
+        seen.append(dict(z=z, x=float(x), y=float(y), rel=(ox, oy, -z)))
+    return fit(seen).c + (camera.surface_ref or 0.0) - dm.c
+
+
 def fit(samples):
     """A DotModel from photos of a flat surface (h = 0) at several head heights. samples: dicts
     with z (head G-code Z), x, y (dot px), lift (firmware lift at the head minus the bed's height
