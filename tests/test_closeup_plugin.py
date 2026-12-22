@@ -573,7 +573,7 @@ def test_red_dot_measure_two_readings_agree(module, tmp_path):
     p._save_json(os.path.join(module.CLOSEUP_DIR, module.DOT_MODEL_FILE), dm.to_dict())
 
     class Model(object):
-        def to_plane(self, head, px, h):
+        def to_plane(self, head, px, h, d_bed=0.0):
             return np.array([[head[0] - 40.0, head[1] + 1.0]])
     ctx = dict(o=(4.0, -2.5), limits=((0, 0, 0), (330, 350, 330)), current=(100.0, 100.0, 200.0))
     p._closeup_setup = lambda need_model=True, own_lock=False: (dict(headcam_url="http://screen"), Model(), ctx)
@@ -623,6 +623,10 @@ def test_red_dot_uses_the_bed_map_only_where_it_was_probed(module, tmp_path):
     assert not mapped
 
 
+# the close-up camera that sees the default red-dot model (x = 10.11 + 65707.8 / (Z + 3.52)) on the bare bed
+DOT_CAMERA = cm.CameraModel(f=812.3, cx=505.86, cy=640.0, e=3.52, t=(-59.34, 0.0))
+
+
 def _dot_map_plugin(module, tmp_path):
     from lhp_pkg import redot
     rig = Rig()
@@ -637,7 +641,7 @@ def _dot_map_plugin(module, tmp_path):
     ctx = dict(o=(4.0, -2.5), limits=((0, 0, 0), (330, 350, 330)), current=(100.0, 100.0, 200.0))
     p._closeup_setup = lambda need_model=True, own_lock=False: (
         dict(headcam_url="http://screen", map_tolerance=0.5, map_focus_gap=None, module_gap=10.0, laser_modules=[],
-             flat_bed_z=None), object(), ctx)
+             flat_bed_z=None), DOT_CAMERA, ctx)
     p._closeup_settle = lambda config, c: False
     return p
 
@@ -721,7 +725,7 @@ def test_red_dot_readings_move_across_at_their_own_height(module, tmp_path):
     p._dot_pair = lambda config, x, y, z: (_dot_photo(col), _dot_photo(col, on=False))
 
     class Model(object):
-        def to_plane(self, head, px, h):
+        def to_plane(self, head, px, h, d_bed=0.0):
             return np.array([[head[0] - 40.0, head[1] + 1.0]])
     ctx = dict(limits=((0, 0, 0), (330, 350, 330)), current=(100.0, 100.0, 100.0))
     p._dot_read(dict(), ctx, Model(), dm, (150.0, 120.0), 100.0, 0.0)
@@ -890,14 +894,15 @@ def test_a_close_up_away_from_the_mapped_object_ignores_it(module, tmp_path):
         p._closeup_object_check(model, BOX, 0, ctx["o"])
 
 
-def _calib_reads(wander):
+def _calib_reads(wander, aimed=0.1):
+    """wander: how far the dot moves from Z180 to Z100, aimed with the default ray; aimed: with the fitted one"""
     d = np.array([-0.521, 0.0141, -0.8534]); d /= np.linalg.norm(d)
 
     def read(config, ctx, model, dm, target, z, h):
         s = -z / d[2]
         rel = np.array([19.4, -0.4, 0.0]) + s * d
         x = 10.11 + 65707.8 / (z + 3.52)
-        dot = [target[0] + wander * (180.0 - z) / 80.0, target[1]]
+        dot = [target[0] + (wander if dm is None else aimed) * (180.0 - z) / 80.0, target[1]]
         return dict(h=0.0, dot_b=dot, px=[x, 640 + 0.01 * x], head=[dot[0] - rel[0], dot[1] - rel[1], z])
     return read
 
@@ -909,9 +914,12 @@ def test_a_red_dot_calibration_whose_dot_wanders_is_refused(module, tmp_path):
         p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
     p._dot_read = _calib_reads(0.1)
     out = p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
-    assert out["ok"] and len(out["samples"]) == 5
+    assert out["ok"] and len(out["samples"]) == 10                # five heights, twice
     p._dot_read = _calib_reads(5.0)                               # a module whose light leaves 3 degrees off the default
     assert p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))["ok"]
+    p._dot_read = _calib_reads(5.0, aimed=3.0)                    # but aimed with its own ray it must hold still
+    with pytest.raises(ValueError, match="moved 3.0 mm"):
+        p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
     straight = _calib_reads(0.1)
 
     def kinked(config, ctx, model, dm, target, z, h):
@@ -922,6 +930,47 @@ def test_a_red_dot_calibration_whose_dot_wanders_is_refused(module, tmp_path):
     p._dot_read = kinked
     with pytest.raises(ValueError, match="bends by"):
         p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
+
+
+def _photos_of_a_top(p, height, degrees, noise=0.0, d_bed=0.0, slope=0.0):
+    """The camera's photos with the light at this angle on a top this high above the bed (sloping up
+    along +X): only the photo is faked, the plugin aims and reads."""
+    a, rng = np.radians(degrees), np.random.default_rng(7)
+    now = {}
+
+    def pair(config, x, y, z):
+        # the light leaves 19.4 mm to the right of the camera's axis, and meets height + slope * (dot x - 100)
+        up = z - d_bed
+        dx = 19.4 - up * np.tan(a)
+        for _ in range(50):
+            dx = 19.4 - (up - height - slope * (x + dx - 100.0)) * np.tan(a)
+        top = height + slope * (x + dx - 100.0)
+        now["px"] = DOT_CAMERA.project((x, y, z), [[x + dx, y - 0.4, top]], d_bed)[0] + rng.normal(0, noise, 2)
+        return None, None
+    p._dot_pair = pair
+    p._dot_go = lambda *args: None
+    return lambda on, off: dict(x=float(now["px"][0]), y=float(now["px"][1]), rise=50.0, unique=True, area=9)
+
+
+@pytest.mark.parametrize("degrees", [31.4, 28.7, 34.0])
+@pytest.mark.parametrize("d_bed", [0.0, 18.0])
+def test_a_red_dot_calibration_on_a_flat_topped_object_is_refused_at_any_light_angle(module, tmp_path, monkeypatch,
+                                                                                     degrees, d_bed):
+    p = _dot_map_plugin(module, tmp_path)
+    p._map = None                                                  # no map: the heights are the bed's own
+    config, camera, ctx = p._closeup_setup()
+    p._closeup_setup = lambda **kw: (config, camera, dict(ctx, d_bed=d_bed))
+    ask = dict(x=100.0, y=115.0, clear=True)
+
+    def calibrate(height, slope=0.0):
+        monkeypatch.setattr(module.redot, "find_dot", _photos_of_a_top(p, height, degrees, 0.05, d_bed, slope))
+        return p._api_dot_calibrate(ask)
+    for height in (0.0, 0.5):
+        out = calibrate(height)
+        assert out["ok"] and len(out["samples"]) == 10, height
+    for height, slope in ((3.5, 0), (6.0, 0), (10.0, 0), (14.0, 0), (3.0, 0.1), (3.0, -0.1)):
+        with pytest.raises(ValueError, match="above the bed|catching the light"):
+            calibrate(height, slope)
 
 
 def test_obstacles_are_marked_cleared_filtered_and_learned_from_red_dot_maps(module, tmp_path):
@@ -1011,3 +1060,49 @@ def test_the_red_dot_across_the_crest_finds_how_far_sideways_it_is(module, tmp_p
     p._dot_read = read
     out = p._api_dot_rotary_check(dict(across=[-12, -6, 0, 6, 12], y=120))
     assert out["crest"]["dx"] == pytest.approx(true_shift, abs=0.05) and out["crest"]["rms"] < 0.01
+
+
+def _top_plugin(module, tmp_path, camera=None):
+    p = _dot_map_plugin(module, tmp_path)
+    p._map = None
+    config, model, ctx = p._closeup_setup()
+    p._closeup_setup = lambda **kw: (config, camera or model, dict(ctx))
+    return p
+
+
+def test_the_surface_check_counts_the_height_the_camera_was_calibrated_at(module, tmp_path, monkeypatch):
+    lifted = cm.CameraModel(**dict(DOT_CAMERA.to_dict()))
+    lifted.surface_ref = 3.0                             # its zero plane is a sheet 3 mm above the bed
+    p = _top_plugin(module, tmp_path, lifted)
+    ask = dict(x=100.0, y=115.0, clear=True)
+    monkeypatch.setattr(module.redot, "find_dot", _photos_of_a_top(p, -3.0, 31.4, 0.05))       # the bare bed: 3 mm under that plane
+    assert p._api_dot_calibrate(ask)["ok"]
+    monkeypatch.setattr(module.redot, "find_dot", _photos_of_a_top(p, 0.0, 31.4, 0.05))        # a 3 mm top, level with it
+    with pytest.raises(ValueError, match="3.[0-9] mm above the bed"):
+        p._api_dot_calibrate(ask)
+
+
+@pytest.mark.parametrize("depth", [3.5, 6.0])
+def test_a_surface_that_seems_to_be_under_the_bed_is_refused_too(module, tmp_path, monkeypatch, depth):
+    p = _top_plugin(module, tmp_path)
+    monkeypatch.setattr(module.redot, "find_dot", _photos_of_a_top(p, -depth, 31.4, 0.05))
+    with pytest.raises(ValueError, match="below the bed|catching the light"):
+        p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
+
+
+def test_the_bend_limit_is_half_a_millimetre_not_less(module, tmp_path):
+    p = _dot_map_plugin(module, tmp_path)
+    straight = _calib_reads(0.1)
+
+    def kinked(by):
+        def read(config, ctx, model, dm, target, z, h):
+            r = straight(config, ctx, model, dm, target, z, h)
+            if z == 140.0:
+                r["dot_b"] = [r["dot_b"][0] + by, r["dot_b"][1]]
+            return r
+        return read
+    p._dot_read = kinked(0.4)                            # 0.32 mm off the line: a real module's dot noise
+    assert p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))["ok"]
+    p._dot_read = kinked(0.8)                            # 0.64 mm
+    with pytest.raises(ValueError, match="bends by"):
+        p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))

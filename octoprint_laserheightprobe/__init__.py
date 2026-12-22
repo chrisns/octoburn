@@ -95,6 +95,8 @@ DOT_ROTARY_CLEAR = 80.0      # mm the head stays above the rotary object's highe
 DOT_ROTARY_TRAVEL = 290.0    # head Z for moves across the rotary
 DOT_CALIB_SPREAD = 8.0       # mm the dot may wander over flat paper across the calibration heights: the
                              # default ray is one module's, and 3 degrees of difference is 5 mm over 80 mm
+DOT_CALIB_SPREAD_AIMED = 2.0 # ... and once it is aimed with the module's own ray
+DOT_CALIB_HEIGHT = 1.5       # mm the paper may seem to stand above the bed (redot.surface_above_bed)
 DOT_CALIB_BEND = 0.5         # mm the dot may leave a straight line against the head's height
 DOT_Z_FEED = 1500                       # Z travel between readings (the close-up settle uses the same)
 DOT_MAP_Z = 100.0                       # a red-dot map reads every point from here (surfaces up to ~35 mm)
@@ -720,7 +722,7 @@ class LaserHeightProbePlugin(
         if dm is not None and dm.off_line(found["x"], found["y"]) > redot.LINE_TOL_PX:
             raise ValueError("the bright spot at px (%.0f, %.0f) is off the red dot's line: not the dot"
                              % (found["x"], found["y"]))
-        dot_b = model.to_plane(head, [[found["x"], found["y"]]], 0.0)[0]
+        dot_b = model.to_plane(head, [[found["x"], found["y"]]], 0.0, ctx.get("d_bed", 0.0))[0]
         out = dict(head=list(head), px=[found["x"], found["y"]], dot_b=[float(dot_b[0]), float(dot_b[1])],
                    rise=found["rise"], unique=found["unique"], area=found["area"],
                    seconds=dict(move=round(t_moved - t0, 1), photos=round(time.time() - t_moved, 1),
@@ -1290,9 +1292,46 @@ class LaserHeightProbePlugin(
         return dict(ok=True, height_map=self._map_summary(), failed=failed, compare=compare,
                     points=len(dot_pts), kept_from_map=kept, seconds=[p.get("seconds") for p in dot_pts])
 
+    def _dot_calib_sample(self, config, ctx, model, dm, target, z):
+        r = self._dot_read(config, ctx, model, dm, target, z, 0.0)
+        rel = (r["dot_b"][0] - r["head"][0], r["dot_b"][1] - r["head"][1], -z)
+        lift, mapped = self._dot_lift(r["head"], r["dot_b"])
+        if self._map_raw() is not None and not mapped:
+            raise ValueError("calibrate the red dot where the bed map was probed (the dot and the "
+                             "head both inside it): outside it the bed's height is a guess")
+        bed = self._bed_map()
+        bed_here = float(self._raw_of(bed)(r["dot_b"][0], r["dot_b"][1])) if bed else 0.0
+        return dict(z=z, x=r["px"][0], y=r["px"][1], lift=lift, rel=rel,
+                    dot_b=[round(float(v), 3) for v in r["dot_b"]], at_head=round(lift + bed_here, 4))
+
+    @staticmethod
+    def _dot_calib_check(samples, allowed, z_top):
+        """On flat paper the dot lands on one spot at every height. If it wanders, the light was
+        caught by something taller on its way in (it comes from +X at ~36 degrees: 2026-11-22 a
+        box beside the spot gave dot X 109..118 for a target at 99, and a model 20 mm out)."""
+        import numpy
+        xs = [q["dot_b"][0] for q in samples]
+        ys = [q["dot_b"][1] for q in samples]
+        spread = max(max(xs) - min(xs), max(ys) - min(ys))
+        # ... and whatever its angle, from flat paper the light's path is straight: the dot's place
+        # relative to the head is a line in Z (measured 2026-12-01: 0.09 mm off one over 100 mm)
+        zz = numpy.array([q["z"] for q in samples])
+        bend = max(float(numpy.abs(r - numpy.polyval(numpy.polyfit(zz, r, 1), zz)).max())
+                   for r in (numpy.array([q["rel"][0] for q in samples]), numpy.array([q["rel"][1] for q in samples]))) \
+            if len(samples) >= 3 else 0.0
+        if spread > allowed:
+            what = "moved %.1f mm across the heights (X%.1f..%.1f)" % (spread, min(xs), max(xs))
+        elif bend > DOT_CALIB_BEND:
+            what = "has a path that bends by %.1f mm across the heights" % bend
+        else:
+            return
+        raise ValueError("the red dot %s: something taller is catching the light on its way in from the +X "
+                         "side. Calibrate where nothing stands within about %.0f mm to the right of the spot"
+                         % (what, z_top * 0.75))
+
     def _api_dot_calibrate(self, data):
         """Calibrate the red dot over flat paper at LightBurn (x, y): photos at five head heights,
-        a pinhole fit, and the light's ray from the camera model. clear: true confirms nothing
+        twice, a pinhole fit, and the light's ray from the camera model. clear: true confirms nothing
         but the flat sheet is under the dot and the module (the head goes down to Z100)."""
         if not data.get("clear"):
             raise ValueError("confirm the spot is flat paper with nothing taller nearby (clear: true)")
@@ -1308,51 +1347,33 @@ class LaserHeightProbePlugin(
             self._grbl.lock_out("calibrating the red dot")
         samples = []
         try:
-            for z in sorted(zs, reverse=True):          # from the top down
-                r = self._dot_read(config, ctx, model, None, target, z, 0.0)
-                rel = (r["dot_b"][0] - r["head"][0], r["dot_b"][1] - r["head"][1], -z)
-                lift, mapped = self._dot_lift(r["head"], r["dot_b"])
-                if self._map_raw() is not None and not mapped:
-                    raise ValueError("calibrate the red dot where the bed map was probed (the dot and the "
-                                     "head both inside it): outside it the bed's height is a guess")
-                bed = self._bed_map()
-                bed_here = float(self._raw_of(bed)(r["dot_b"][0], r["dot_b"][1])) if bed else 0.0
-                samples.append(dict(z=z, x=r["px"][0], y=r["px"][1], lift=lift, rel=rel,
-                                    dot_b=[round(float(v), 3) for v in r["dot_b"]],
-                                    at_head=round(lift + bed_here, 4)))
+            # The light's angle differs from module to module, and a dot aimed with another's lands
+            # millimetres off from height to height, as it does when something taller catches it. So
+            # twice: the first pass finds this module's ray, and aimed with that the dot must hold still.
+            dm = None
+            for allowed in (DOT_CALIB_SPREAD, DOT_CALIB_SPREAD_AIMED):
+                seen = [self._dot_calib_sample(config, ctx, model, dm, target, z) for z in sorted(zs, reverse=True)]
+                self._dot_calib_check(seen, allowed, max(zs))
+                samples += seen
+                dm = redot.fit(samples)
         finally:
             if self._grbl is not None:
                 self._grbl.lock_release()
-        # On flat paper the dot lands on one spot at every height. If it wanders, the light was
-        # caught by something taller on its way in (it comes from +X at ~36 degrees: 2026-11-22 a
-        # box beside the spot gave dot X 109..118 for a target at 99, and a model 20 mm out)
-        xs = [q["dot_b"][0] for q in samples]
-        ys = [q["dot_b"][1] for q in samples]
-        spread = max(max(xs) - min(xs), max(ys) - min(ys))
-        # ... and whatever its angle, from flat paper the light's path is straight: the dot's place
-        # relative to the head is a line in Z (measured 2026-12-01: 0.09 mm off one over 100 mm)
-        import numpy
-        zz = numpy.array([q["z"] for q in samples])
-        bend = max(float(numpy.abs(r - numpy.polyval(numpy.polyfit(zz, r, 1), zz)).max())
-                   for r in (numpy.array([q["rel"][0] for q in samples]), numpy.array([q["rel"][1] for q in samples]))) \
-            if len(samples) >= 3 else 0.0
-        if spread <= DOT_CALIB_SPREAD and bend > DOT_CALIB_BEND:
-            raise ValueError("the red dot's path bends by %.1f mm across the heights: something taller is "
-                             "catching the light on its way in from the +X side. Calibrate where nothing "
-                             "stands within about %.0f mm to the right of the spot" % (bend, max(zs) * 0.75))
-        if spread > DOT_CALIB_SPREAD:
-            raise ValueError("the red dot moved %.1f mm across the heights (X%.1f..%.1f): something taller "
-                             "is catching the light on its way in from the +X side. Calibrate where "
-                             "nothing stands within about %.0f mm to the right of the spot"
-                             % (spread, min(xs), max(xs), max(zs) * 0.75))
-        dm = redot.fit(samples)
+        # A flat top under the dot at every height passes both checks above (6 to 14 mm of it did), and
+        # then focus would go that far into the work: ask the camera how high the surface really was.
+        above = redot.surface_above_bed(dm, model, ctx.get("d_bed", 0.0))
+        if abs(above) > DOT_CALIB_HEIGHT:
+            raise ValueError("the surface under the red dot seems to be %.1f mm %s the bed. Calibrate over flat "
+                             "paper on the bare bed, with nothing within about %.0f mm to the right of the spot. If "
+                             "it was, the bed height or the close-up camera's calibration is out of date"
+                             % (abs(above), "above" if above > 0 else "below", max(zs) * 0.75))
         dm.time = time.time()
         bed = self._bed_map()
         self._save_json(os.path.join(CLOSEUP_DIR, DOT_MODEL_FILE),
                         dict(dm.to_dict(), samples=samples, lb=list(lb),
                              bed_created=bed.get("created") if bed else None))
-        self._log_line("Red dot calibrated at LightBurn X%.1f Y%.1f: residual %.2f px, %.3f mm per px at Z100."
-                       % (lb[0], lb[1], dm.residual_px, dm.mm_per_px(100.0)))
+        self._log_line("Red dot calibrated at LightBurn X%.1f Y%.1f: residual %.2f px, %.3f mm per px at Z100, "
+                       "surface %+.1f mm from the bed." % (lb[0], lb[1], dm.residual_px, dm.mm_per_px(100.0), above))
         return dict(ok=True, model=dm.to_dict(), samples=samples, mm_per_px_z100=dm.mm_per_px(100.0))
 
     # -- air purifier -----------------------------------------------------
