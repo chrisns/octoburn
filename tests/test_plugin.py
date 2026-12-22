@@ -1974,6 +1974,13 @@ def test_a_silent_client_gives_way_and_a_live_one_does_not(module, tmp_path):
         second[1].settimeout(2)
         assert second[1].recv(100) == b""
         p._grbl_heard -= module.BRIDGE_SILENT_S + 1               # not a byte for half a minute
+        for busy in ("paused", "burning"):                        # as in a pause or a slow cut: never
+            setattr(p._grbl, busy, True)
+            fourth = so.socketpair()
+            p._bridge_accept(Server(fourth[0]), ["127.0.0.1"])
+            fourth[1].settimeout(2)
+            assert fourth[1].recv(100) == b"" and p._grbl_client == "127.0.0.1"
+            setattr(p._grbl, busy, False)
         p._grbl.disconnect = lambda: 1 / 0                        # and even a stop that fails frees the place
         p._bridge_accept(Server(third[0]), ["127.0.0.1"])
         third[1].settimeout(5)
@@ -2029,3 +2036,23 @@ def test_arming_takes_the_crosshairs_shift_off_the_head(module, tmp_path):
     p._api_bridge_laser(dict(laser=True))
     assert p._grbl.pointer_state() is None
     assert (p._grbl.emitter.ox, p._grbl.emitter.oy) == pytest.approx(before)
+
+
+def test_arming_waits_for_a_stream_that_started_unarmed_and_may_extend_an_armed_one(module, tmp_path):
+    import time as _t
+    p = _armed_flat(module, tmp_path)
+    p._grbl.busy_until = _t.monotonic() + 60                  # framing
+    with pytest.raises(ValueError, match="still moving"):
+        p._api_bridge_laser(dict(laser=True))
+    p._grbl.job_armed = True                                  # a burn whose half hour is nearly over
+    p._api_bridge_laser(dict(laser=True))
+    assert p._grbl.context.laser_until > _t.monotonic()
+
+
+def test_the_pointer_is_refused_while_armed(module, tmp_path):
+    p = _armed_flat(module, tmp_path)
+    p._api_bridge_laser(dict(laser=True))
+    with pytest.raises(ValueError, match="armed"):
+        p._api_bridge_pointer(dict(on=True))
+    p._api_bridge_laser(dict(laser=False))
+    assert p._api_bridge_pointer(dict(on=True))["ok"]

@@ -34,6 +34,13 @@ _POWER_RE = re.compile(r"\bS(\d+(?:\.\d+)?)")
 _WORD_RE = re.compile(r"([XYZBF])\s*(-?\d+(?:\.\d+)?)")
 
 
+MOTION_OK_S = 15.0     # past the estimated end of the motion, an M5's or M400's ok is not late but lost
+
+
+def waits_for_motion(cmd):
+    return (cmd or "").split(";", 1)[0].strip().upper() in ("M5", "M400")
+
+
 def is_burn(cmd):
     """A G1 that fires: S above 0 (the bridge writes power inline on each G1)."""
     if not cmd:
@@ -101,6 +108,9 @@ class LinkGuard(object):
     # -- the hooks ---------------------------------------------------------------------------
     def sent(self, cmd):
         now = self.clock()
+        if (cmd or "").strip().upper().startswith("M410"):
+            self.busy_until = None                    # the queued motion it was waiting out is gone
+            self.recent.clear()
         seconds = self.move_seconds(cmd)
         if seconds > 0:
             self.recent.append(seconds)
@@ -136,9 +146,20 @@ class LinkGuard(object):
             return
         since, cmd = self.waiting
         start = max(since, self.busy_until or since)      # the ok may wait for the queued motion
+        alive = self.alive_at is not None and self.alive_at > since
+        if waits_for_motion(cmd):
+            # Its ok comes when the head has arrived. Long after that, with the printer talking, it was
+            # lost: without this nothing is ever sent again, and not even LightBurn's Stop gets through.
+            if alive and now - start > MOTION_OK_S:
+                self._act("fake_ack", "%s waited %.1f s for its ok, %.1f s after the head should have arrived, while "
+                                      "the printer kept talking: the ok was lost, faking it"
+                          % (cmd.strip(), now - since, now - start))
+                self.faked += 1
+                self.waiting = None
+                self.fake_ack()
+            return
         if not is_burn(cmd) or now - start <= self.ok_s:
             return
-        alive = self.alive_at is not None and self.alive_at > since
         if alive and self.faked == 0:
             self._act("fake_ack", "a burn line waited %.1f s for its ok while the printer kept talking: "
                                   "the ok was lost, faking it (%s)" % (now - since, cmd.strip()))
