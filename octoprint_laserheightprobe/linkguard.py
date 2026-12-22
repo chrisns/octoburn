@@ -37,8 +37,16 @@ _WORD_RE = re.compile(r"([XYZBF])\s*(-?\d+(?:\.\d+)?)")
 MOTION_OK_S = 15.0     # past the estimated end of the motion, an M5's or M400's ok is not late but lost
 
 
+TALKING_S = 5.0        # its reports come every 2 s: quiet for longer than this, the printer has gone silent
+
+
+def _word(cmd):
+    return ((cmd or "").split(";", 1)[0].split() or [""])[0].upper()
+
+
 def waits_for_motion(cmd):
-    return (cmd or "").split(";", 1)[0].strip().upper() in ("M5", "M400")
+    """Lines whose ok comes once the head has arrived, and M410, which must never block the M5 behind it."""
+    return _word(cmd) in ("M3", "M4", "M5", "M400", "M410")
 
 
 def is_burn(cmd):
@@ -64,6 +72,9 @@ class LinkGuard(object):
         self.faked = 0               # oks faked since the last real one
         self.stopped_at = None       # when the guard stopped a burn and is waiting for a real ok
         self.powered_off = False
+        self.stopping = False        # an M410 went out and no move since: the planner is empty
+        self.lit = False             # the beam may be on: no ok since the M5 that ends it
+        self.dark_sent = False       # that M5 is on its way
         self.events = []             # what the guard did, for the status and the tests
         self.pos = {}                # last commanded X/Y/Z/B (absolute mode), for the motion estimate
         self.feed = None             # modal F (mm/min, or deg/min for a B-only move)
@@ -111,8 +122,14 @@ class LinkGuard(object):
         if (cmd or "").strip().upper().startswith("M410"):
             self.busy_until = None                    # the queued motion it was waiting out is gone
             self.recent.clear()
+            self.stopping = True
+        if is_burn(cmd) or _word(cmd) in ("M3", "M4"):
+            self.lit, self.dark_sent = True, False
+        elif _word(cmd) == "M5":
+            self.dark_sent = True
         seconds = self.move_seconds(cmd)
         if seconds > 0:
+            self.stopping = False
             self.recent.append(seconds)
             # the queue cannot hold more than the last PLANNER_MOVES moves: a long run of short
             # moves must not push the deadline out (23:54 on 2026-11-23: a real lost ok waited 6 s)
@@ -127,6 +144,9 @@ class LinkGuard(object):
             self.waiting = None
             self.faked = 0
             self.stopped_at = None
+            self.powered_off = False                  # it answers: the next fault may cut the power again
+            if self.dark_sent:
+                self.lit = self.dark_sent = False
         elif line.strip():
             self.alive_at = self.clock()
 
@@ -142,21 +162,29 @@ class LinkGuard(object):
                     self.log("Link guard: cutting the power failed: %s" % exception)
             self.powered_off = True
             return
-        if self.waiting is None:
-            return
+        if self.waiting is None or (self.stopped_at is not None and not self.powered_off):
+            return                                    # (after a stop: a real ok, or the power goes)
         since, cmd = self.waiting
         start = max(since, self.busy_until or since)      # the ok may wait for the queued motion
         alive = self.alive_at is not None and self.alive_at > since
         if waits_for_motion(cmd):
             # Its ok comes when the head has arrived. Long after that, with the printer talking, it was
             # lost: without this nothing is ever sent again, and not even LightBurn's Stop gets through.
-            if alive and now - start > MOTION_OK_S:
+            # After an M410 there is no motion to wait for, and the M5 behind it must go out now. A second
+            # one in a row gets longer: the first may only have been late.
+            wait = self.ok_s if self.stopping else MOTION_OK_S * (4 if self.faked else 1)
+            if now - start <= wait:
+                return
+            if alive and now - self.alive_at <= TALKING_S:
                 self._act("fake_ack", "%s waited %.1f s for its ok, %.1f s after the head should have arrived, while "
                                       "the printer kept talking: the ok was lost, faking it"
                           % (cmd.strip(), now - since, now - start))
                 self.faked += 1
                 self.waiting = None
                 self.fake_ack()
+            elif self.lit and self.stopped_at is None and now - max(self.alive_at or since, since) > TALKING_S:
+                self._stop(now, "%s waited %.1f s for its ok and the printer has gone silent with the beam "
+                                "perhaps on: stopping" % (cmd.strip(), now - since))
             return
         if not is_burn(cmd) or now - start <= self.ok_s:
             return
@@ -169,8 +197,11 @@ class LinkGuard(object):
             return
         why = ("the printer has gone silent" if not alive else
                "another ok was lost before any real one")
-        self._act("stop", "a burn line waited %.1f s for its ok and %s: stopping the burn, beam off (%s)"
-                  % (now - since, why, cmd.strip()))
+        self._stop(now, "a burn line waited %.1f s for its ok and %s: stopping the burn, beam off (%s)"
+                   % (now - since, why, cmd.strip()))
+
+    def _stop(self, now, text):
+        self._act("stop", text)
         self.waiting = None
         self.stopped_at = now
         self.stop()

@@ -571,3 +571,46 @@ def test_turning_the_bridge_off_clears_an_alarm(module, tmp_path):
     p._grbl.error = "left over with no mode"
     p._api_bridge_mode(dict(mode="off"))
     assert p._grbl.state() == "Idle"
+
+
+def test_a_disconnect_with_no_mode_picked_leaves_the_printer_alone():
+    clock, ctx, sender, bridge, session = tb.flat_rig()
+    bridge.set_context(None)
+    sender.lines[:], sender.urgent_lines[:] = [], []
+    bridge.disconnect()
+    session.receive(b"\x18")
+    assert sender.lines == [] and sender.urgent_lines == []
+
+
+def test_the_link_guards_stop_does_not_wait_for_a_printer_that_is_silent(module, tmp_path):
+    import threading
+    p = tp._armed_flat(module, tmp_path)
+    gate = threading.Event()
+    p._grbl.sender.position = lambda: gate.wait(10) and None
+    stopper = threading.Thread(target=p._link_stop, daemon=True)
+    stopper.start()
+    stopper.join(2)
+    stuck = stopper.is_alive()
+    gate.set()
+    assert not stuck and p._grbl.state() == "Alarm"
+
+
+def test_a_stream_that_starts_during_the_door_question_refuses_the_arm(module, tmp_path):
+    import time
+    p = tp._armed_flat(module, tmp_path)
+    p._grbl.context.laser_until = None
+    p._door_check = lambda: setattr(p._grbl, "busy_until", time.monotonic() + 60)
+    with pytest.raises(ValueError, match="started sending"):
+        p._api_bridge_laser(dict(laser=True))
+    assert p._grbl.context.laser_until is None
+
+
+def test_an_idle_disarm_ends_the_jobs_arm_and_frees_both_pointers(module, tmp_path):
+    p = tp._armed_flat(module, tmp_path)
+    p._api_bridge_laser(dict(laser=True))
+    p._grbl.job_armed = True                             # a job that ended with no M2
+    with pytest.raises(ValueError, match="armed"):
+        p._api_pointer(dict(on=True))
+    p._api_bridge_laser(dict(laser=False))
+    assert not p._grbl.job_armed
+    assert p._api_bridge_pointer(dict(on=True))["ok"]

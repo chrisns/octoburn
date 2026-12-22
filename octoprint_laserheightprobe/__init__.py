@@ -1074,8 +1074,11 @@ class LaserHeightProbePlugin(
             # an alarm, not a quiet reset: LightBurn's next line is refused and its job ends instead of
             # waiting for ever; LightBurn's Stop clears it
             self._grbl.fault("the printer stopped answering mid-burn: the link guard stopped it, beam off. "
-                             "Press Stop in LightBurn to clear")
+                             "Press Stop in LightBurn to clear", resync=False)
         self._printer.commands(["M5"])
+        if self._grbl is not None:
+            # apart: a silent printer keeps this waiting, and the guard's next step is to cut its power
+            threading.Thread(target=self._grbl.resync, name="laserheightprobe-link-resync", daemon=True).start()
 
     def _link_power_off(self):
         cfg = getattr(self, "_link_cfg", None) or {}
@@ -1536,7 +1539,7 @@ class LaserHeightProbePlugin(
                 self._logger.warning("LightBurn bridge: refused %s (not in bridge_allow)", addr[0])
                 conn.close()
                 continue
-            if self._grbl_client == addr[0] and self._grbl.at_rest() \
+            if self._grbl_client == addr[0] and self._grbl.at_rest() and not self._printer.is_printing() \
                     and time.monotonic() - self._grbl_heard > BRIDGE_SILENT_S:
                 # An idle LightBurn asks for the status every second, so that connection is dead (its
                 # computer slept, or the network dropped it without a goodbye). Without this it would
@@ -3183,6 +3186,11 @@ class LaserHeightProbePlugin(
     def _api_pointer(self, data):
         if data.get("on") and (self._running() or self._printer.is_printing()):
             raise ValueError("the printer is busy")
+        b = self._grbl
+        if data.get("on") and b is not None and b.context is not None \
+                and (b.context.laser_armed()[0] or b.job_armed or b.state() not in ("Idle", "Alarm")):
+            raise ValueError("LightBurn's laser is armed or its job is running: the pointer's M3 and M5 would "
+                             "land in the middle of it")
         return dict(ok=True, pointer=self._pointer_light(bool(data.get("on"))))
 
     def _api_beam_offset(self, data):
@@ -3232,12 +3240,19 @@ class LaserHeightProbePlugin(
             opens = self._door_opens
             self._door_check()
             self._laser_on_head()
-            # A burn must not start with the crosshair's shift on the head, nor with Fire held.
+            # A burn must not start with the crosshair's shift on the head, nor with Fire held, nor meet
+            # the M5 of the hand pointer's timer half-way.
             self._grbl.set_pointer(None)
+            if getattr(self, "_pointer_kind", None):
+                self._pointer_light(False)
             context = self._grbl.context
             if context is None:
                 raise ValueError("the bridge mode was turned off while the laser was being armed: pick it again")
-            context.laser_until = time.monotonic() + 60.0 * config["bridge_arm_minutes"]
+            with self._grbl.cond:
+                if self._grbl.state() not in ("Idle", "Alarm") and not self._grbl.job_armed:
+                    raise ValueError("LightBurn started sending while the laser was being armed: "
+                                     "arm it once LightBurn is idle")
+                context.laser_until = time.monotonic() + 60.0 * config["bridge_arm_minutes"]
             self._armed_with_the_door_shut(context, opens)
             self._log_line("LightBurn bridge: LASER ARMED for %d min." % config["bridge_arm_minutes"])
         else:
@@ -3249,6 +3264,7 @@ class LaserHeightProbePlugin(
                 # were read as absolute and sent the head to the corner.
                 self._grbl.fault("the laser was disarmed in OctoPrint mid-job: stopped, beam off. Press Stop in LightBurn")
             else:
+                self._grbl.job_armed = False
                 self._grbl.set_pointer(None)
             self._log_line("LightBurn bridge: laser disarmed%s." % (": the running job was stopped, beam off" if busy else ""))
         return dict(ok=True, laser=bool(data.get("laser")))
