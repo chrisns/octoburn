@@ -1949,3 +1949,53 @@ def test_two_connections_at_once_make_one_client(module, tmp_path):
     p._bridge_accept(Server(), ["127.0.0.1"])
     t.sleep(0.05)
     assert served == ["127.0.0.1"]
+
+
+def test_a_silent_client_gives_way_and_a_live_one_does_not(module, tmp_path):
+    import socket as so
+    import time as t
+    p = _armed_flat(module, tmp_path)
+    p._bridge.run = lambda cmds, timeout=60.0: []
+    first, second, third = so.socketpair(), so.socketpair(), so.socketpair()
+
+    class Server(object):
+        def __init__(self, conn):
+            self.waiting = [conn]
+
+        def accept(self):
+            if not self.waiting:
+                raise OSError("closed")
+            return self.waiting.pop(), ("127.0.0.1", 1)
+    p._grbl_client = None
+    p._grbl_stop.clear()
+    try:
+        p._bridge_accept(Server(first[0]), ["127.0.0.1"])
+        p._bridge_accept(Server(second[0]), ["127.0.0.1"])        # the first is alive: refused
+        second[1].settimeout(2)
+        assert second[1].recv(100) == b""
+        p._grbl_heard -= module.BRIDGE_SILENT_S + 1               # not a byte for half a minute
+        p._grbl.disconnect = lambda: 1 / 0                        # and even a stop that fails frees the place
+        p._bridge_accept(Server(third[0]), ["127.0.0.1"])
+        third[1].settimeout(5)
+        got = b""
+        while b"Grbl" not in got:
+            got += third[1].recv(100)
+        assert p._grbl_client == "127.0.0.1"
+    finally:
+        p._grbl_stop.set()
+        t.sleep(1.2)
+
+
+@pytest.mark.parametrize("value", [float("nan"), True, 10 ** 400])
+def test_an_obstacle_with_a_bad_number_is_refused(module, tmp_path, value):
+    p = _armed_flat(module, tmp_path)
+    with pytest.raises(ValueError, match="box"):
+        p._api_obstacle_add(dict(box=[value, 0, 50, 50], height=20))
+
+
+def test_a_stored_gap_that_is_out_of_range_now_is_brought_back(module, tmp_path):
+    p = make_plugin(module, Rig(), tmp_path)
+    p._identifier = "laserheightprobe"
+    p._settings.global_get = lambda path, **kw: dict(module_gap=12.0, bridge_backlash_x=0.1)
+    p.on_settings_migrate(2, 1)
+    assert p._settings.get(["module_gap"]) == 10.0

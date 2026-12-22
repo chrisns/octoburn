@@ -434,3 +434,20 @@ def test_a_short_burn_straight_after_a_travel_is_still_skipped():
     s = rg.Surface(result(), focus_offset=0.0)
     out, _ = rg.translate(["G90", "M3", "G0X10A0", "G1X10.05S200F600", "G0X20A0", "M5"], s, y_origin=50.0)
     assert not [l for l in out if l.startswith("G1") and re.search(r" S[1-9]", l)]
+
+
+@pytest.mark.parametrize("bad", ["G1 X6e1 S200", "G1 X10 Y S200", "G1 X1.2.3", "G1.9 X10", "G1 X10 #3", "M3.5"])
+def test_a_line_it_can_only_half_read_is_refused(bad):
+    r = rg.Reader(axes=("X", "Y"))
+    for l in ("G90", "M3", "G0 X0 Y0", "G1 X5 S10 F1000"):
+        r.feed_line(l)
+    with pytest.raises(rg.TranslateError):
+        r.feed_line(bad)
+
+
+def test_plus_signs_bare_points_and_the_arc_mode_words_are_fine():
+    r = rg.Reader(axes=("X", "Y"))
+    for l in ("G90", "G91.1", "M3", "G0 X0 Y0"):
+        r.feed_line(l)
+    mv = r.feed_line("G1 X+60. Y.5 S200 F1200")
+    assert (mv["u"], mv["v"]) == (60.0, 0.5) and not r.relative

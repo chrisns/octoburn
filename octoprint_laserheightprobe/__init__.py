@@ -47,6 +47,7 @@ from .settings import DEFAULTS, SettingsError, routine_config
 __plugin_name__ = "OctoBurn"
 __plugin_pythoncompat__ = ">=3.7,<4"
 
+BRIDGE_SILENT_S = 30.0      # a LightBurn silent this long gives way to one that connects (it asks every second)
 LAST_FILE = "last_results.json"
 HERE_FILE = "here_results.json"
 # The rotary's angle frame across power cycles (head swaps): object angle = firmware B + shift.
@@ -124,7 +125,9 @@ def _finite(key, value):
         number = float(value)
     except (TypeError, ValueError):
         number = float("nan")
-    if number != number or number in (float("inf"), float("-inf")):
+    except OverflowError:
+        number = float("inf")
+    if isinstance(value, bool) or number != number or number in (float("inf"), float("-inf")):
         raise ValueError("%s is %r, which is not a number" % (key, value))
     return number
 
@@ -231,6 +234,7 @@ class LaserHeightProbePlugin(
         self._grbl = None              # the LightBurn bridge (grbl_bridge.Bridge)
         self._grbl_server = None
         self._grbl_client = None
+        self._grbl_conn, self._grbl_heard = None, 0.0     # its socket, and when it last sent anything
         self._grbl_stop = threading.Event()
         self._rotary = None
         self._b_frame = dict(last_b=0.0, shift=0.0, check=False)
@@ -387,6 +391,9 @@ class LaserHeightProbePlugin(
         stored.pop("_config_version", None)
         folder = self.get_plugin_data_folder()
         used = bool(stored) or (os.path.isdir(folder) and any(n.endswith(".json") for n in os.listdir(folder)))
+        gap = stored.get("module_gap")
+        if isinstance(gap, (int, float)) and gap > 10.0:
+            self._settings.set(["module_gap"], 10.0)          # out of range now, and the bridge would not start
         if (current is not None or used) and "bridge_backlash_x" not in stored:
             self._settings.set(["bridge_backlash_x"], 0.52)
             self._logger.info("X backlash kept at 0.52 mm, the old default: set it to 0 if it was never "
@@ -1529,14 +1536,31 @@ class LaserHeightProbePlugin(
                 self._logger.warning("LightBurn bridge: refused %s (not in bridge_allow)", addr[0])
                 conn.close()
                 continue
+            if self._grbl_client == addr[0] and time.monotonic() - self._grbl_heard > BRIDGE_SILENT_S:
+                # LightBurn asks for the status every second, so that connection is dead (its computer
+                # slept, or the network dropped it without a goodbye). Without this it would hold the
+                # only place until OctoPrint restarts, and LightBurn's Stop could not get in.
+                self._log_line("LightBurn connects again: the silent connection before it is closed.")
+                self._bridge_drop()
             if self._grbl_client is not None:
                 self._logger.warning("LightBurn bridge: refused %s (%s is connected)", addr[0],
                                      self._grbl_client)
                 conn.close()
                 continue
             self._grbl_client = addr[0]                        # here, not in the thread: one at a time
+            self._grbl_conn, self._grbl_heard = conn, time.monotonic()
             threading.Thread(target=self._bridge_serve, args=(conn, addr[0]),
                              name="laserheightprobe-grbl-client", daemon=True).start()
+
+    def _bridge_drop(self, wait_s=20.0):
+        """Close the present connection and wait for its thread to stop the laser and leave."""
+        try:
+            self._grbl_conn.shutdown(socket.SHUT_RDWR)
+        except (OSError, socket.error):
+            pass
+        end = time.monotonic() + wait_s                        # its stop reads the position back
+        while self._grbl_client is not None and time.monotonic() < end and not self._grbl_stop.is_set():
+            time.sleep(0.05)
 
     def _bridge_serve(self, conn, who):
         self._log_line("LightBurn connected from %s." % who)
@@ -1556,11 +1580,15 @@ class LaserHeightProbePlugin(
                     continue
                 if not data:
                     break
+                self._grbl_heard = time.monotonic()
                 session.receive(data)
         except (OSError, socket.error) as exception:
             self._logger.info("LightBurn bridge connection: %s", exception)
         finally:
-            session.close()                                    # stop and laser off
+            try:
+                session.close()                                # stop and laser off
+            except Exception:                                  # noqa: BLE001 - the place must come free
+                self._logger.exception("LightBurn bridge: the stop after a disconnect failed")
             try:
                 conn.close()
             except (OSError, socket.error):
@@ -4077,7 +4105,7 @@ class LaserHeightProbePlugin(
         n = min(max(int(data.get("positions") or 4), 2), 8)
         inset = min(20.0, (hi - lo) / 4.0)
         ys = [round(lo + inset + (hi - lo - 2 * inset) * i / float(n - 1), 1) for i in range(n)]
-        angles = [float(a) for a in (data.get("angles") or [0.0, 90.0, 180.0, 270.0])]
+        angles = [_finite("angles", a) for a in (data.get("angles") or [0.0, 90.0, 180.0, 270.0])]
         params = dict(steps=["verify"], verify_against=self._rotary, verify_ys=ys, verify_angles=angles,
                       verify_b_shift=float(self._b_frame.get("shift") or 0.0),
                       diameter=s.get("diameter"))
@@ -4375,7 +4403,7 @@ class LaserHeightProbePlugin(
         box = data.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
             raise ValueError("box must be [x0, y0, x1, y1] in LightBurn mm")
-        box = [float(v) for v in box]
+        box = [_finite("box", v) for v in box]
         box = [min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])]
         top = config_module.number("closeup_height", data.get("height"))
         if top <= 0:

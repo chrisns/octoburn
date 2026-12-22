@@ -146,6 +146,7 @@ class GrblSession(object):
         self.cond = threading.Condition()
         self.gen = 0
         self.alive = True
+        self.too_long = False                                  # inside a line already refused for its length
         self.refused = False                                   # a web browser: nothing it sent was used
         self.first = b""                                       # the first line so far, until it is known to be GRBL's
         self.worker = threading.Thread(target=self._work, name="lhp-grbl-lines")
@@ -176,52 +177,68 @@ class GrblSession(object):
         for ch in bytearray(data):
             if self.refused:
                 return
-            if self.first is not None:
-                self.first += bytes(bytearray([ch]))
-                if _HTTP.match(self.first):
-                    with self.cond:
-                        self.refused, self.alive = True, False
-                        self.gen += 1
-                        self.lines.clear()
-                        self.buf = b""
-                        self.cond.notify_all()
-                    if self.log:
-                        self.log.warning("GRBL bridge: refused a web request")
-                    return
-                if ch == 0x0A or len(self.first) > self.MAX_LINE:
-                    self.first = None
-            if ch == 0x3F:                                     # "?"
-                self.write(self.backend.status_report() + "\r\n")
-            elif ch == 0x21:                                   # "!" feed hold
-                self.backend.hold()
-            elif ch == 0x7E:                                   # "~" cycle start / resume
-                self.backend.resume()
-            elif ch == 0x18:                                   # soft reset (LightBurn's Stop)
+            if self.first is None:
+                self._byte(ch)
+                continue
+            # The first line with anything on it says who this is. Until it is all there nothing in
+            # it counts, a "!" or a 0x18 included; a lone one before it (LightBurn's Stop) does.
+            self.first += bytes(bytearray([ch]))
+            if not self.first.strip(b"\x18\x85?!~ \t\r\n"):
+                self.first = b""
+                self._byte(ch)
+            elif _HTTP.match(self.first) or len(self.first) > self.MAX_LINE:
                 with self.cond:
+                    self.refused, self.alive = True, False
                     self.gen += 1
                     self.lines.clear()
                     self.buf = b""
                     self.cond.notify_all()
-                self.backend.reset()
-                self.write("\r\n" + BANNER + "\r\n")
-            elif ch == 0x85:                                   # jog cancel
-                self.backend.jog_cancel()
-            elif ch >= 0x80:
-                pass                                           # overrides: not supported, ignored
-            elif ch == 0x0D:
-                pass
+                if self.log:
+                    self.log.warning("GRBL bridge: refused a connection that does not speak GRBL: %r", self.first[:60])
             elif ch == 0x0A:
-                line, self.buf = self.buf, b""
+                line, self.first = self.first, None
+                for held in bytearray(line):
+                    self._byte(held)
+
+    def _byte(self, ch):
+        """One byte of a connection known to speak GRBL."""
+        if ch == 0x3F:                                     # "?"
+            self.write(self.backend.status_report() + "\r\n")
+        elif ch == 0x21:                                   # "!" feed hold
+            self.backend.hold()
+        elif ch == 0x7E:                                   # "~" cycle start / resume
+            self.backend.resume()
+        elif ch == 0x18:                                   # soft reset (LightBurn's Stop)
+            with self.cond:
+                self.gen += 1
+                self.lines.clear()
+                self.buf, self.too_long = b"", False
+                self.cond.notify_all()
+            self.backend.reset()
+            self.write("\r\n" + BANNER + "\r\n")
+        elif ch == 0x85:                                   # jog cancel
+            self.backend.jog_cancel()
+        elif ch >= 0x80:
+            pass                                           # overrides: not supported, ignored
+        elif ch == 0x0D:
+            pass
+        elif ch == 0x0A:
+            line, self.buf = self.buf, b""
+            if self.too_long:
+                self.too_long = False                      # the tail of a line already refused
+                return
+            with self.cond:
+                self.lines.append((self.gen, line.decode("ascii", "replace")))
+                self.cond.notify_all()
+        else:
+            if self.too_long:
+                return
+            self.buf += bytes(bytearray([ch]))
+            if len(self.buf) > self.MAX_LINE:
+                self.buf, self.too_long = b"", True
                 with self.cond:
-                    self.lines.append((self.gen, line.decode("ascii", "replace")))
+                    self.lines.append((self.gen, "\x00too long"))
                     self.cond.notify_all()
-            else:
-                self.buf += bytes(bytearray([ch]))
-                if len(self.buf) > self.MAX_LINE:
-                    self.buf = b""
-                    with self.cond:
-                        self.lines.append((self.gen, "\x00too long"))
-                        self.cond.notify_all()
 
     # -- lines ---------------------------------------------------------------
 
@@ -250,6 +267,7 @@ class GrblSession(object):
     def handle(self, line, gen=None):
         s = line.strip()
         if s == "\x00too long":
+            self.backend.fail("a line longer than %d characters" % self.MAX_LINE)
             return "error:%d" % ERR_LINE
         if not s:
             return "ok"
