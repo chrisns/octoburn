@@ -38,7 +38,7 @@ import time
 
 import math
 
-from .rotary_gcode import FlatEmitter, Reader, RotaryEmitter, TranslateError
+from .rotary_gcode import _PAREN, FlatEmitter, Reader, RotaryEmitter, TranslateError
 
 BANNER = "Grbl 1.1h ['$' for help]"
 TAG = "lhp-bridge"
@@ -95,6 +95,15 @@ def job_marker(line):
     except ValueError:
         dia = None
     return dict(head=fields.get("head") or None, mode=mode.lower() if mode else None, dia=dia)
+
+
+_SETS_BEAM = re.compile(r"M0*[34](?![\d.])|S\s*[\d.]")
+_ENDS_JOB = re.compile(r"M0*2(?![\d.])")            # M2, M02, "M5 M2": never M2002
+
+
+def bare_code(line):
+    """The line's G-code words in capitals, without "( )" and ";" comments."""
+    return _PAREN.sub(" ", line.split(";", 1)[0]).strip().upper()
 
 
 def device_name(module, mode):
@@ -284,6 +293,9 @@ class Bridge(object):
         self.paused = False
         self.gen = 0
         self.pointer_lit = False                                # the Fire button holds the spot pointer on
+        self.beam = False                                      # an M3 went to the printer and no M5 since
+        self.rearm = False                                     # a pause cut a burn short: M3 S0 before the rest of it
+        self.burning = False                                   # a real burn (not the pointer's) is queued or moving
         self.pos = (0.0, 0.0, 0.0, 0.0)                         # LightBurn X, Y, Z, A of the last sent move
         self.busy_until = 0.0
         self.last_input = 0.0
@@ -318,10 +330,24 @@ class Bridge(object):
 
     def _pointer_off_locked(self):
         old, self.pointer = self.pointer, None
+        self._pointer_dark_locked()
         if old and old["kind"] == "cross":
             self.sender.send(["M2002 T3 P0"], False)
             if self.emitter is not None:
                 self.emitter.shift(old["dx"], old["dy"])
+
+    def _pointer_dark_locked(self):
+        """The Fire button's beam off now, whatever the button is doing: an M5, and a press still
+        waiting in the queue must not light it again."""
+        if self.pointer_lit:
+            self.pointer_lit = False
+            self.queue = collections.deque(q for q in self.queue if q[3] != "pointer")
+            self._m5_now_locked()
+
+    def _m5_now_locked(self):
+        """An M5 straight to the sender, past whatever waits in the queue."""
+        self.sender.send(["M5"], False)
+        self.beam = False
 
     def pointer_state(self):
         with self.cond:
@@ -381,6 +407,7 @@ class Bridge(object):
     def lock_out(self, reason):
         """The plugin moves the head itself (a close-up): refuse LightBurn's motion until released."""
         with self.cond:
+            self._pointer_dark_locked()                        # never carry a lit beam along
             self.locked = reason
 
     def lock_release(self):
@@ -480,6 +507,7 @@ class Bridge(object):
         mv = self.reader.feed_line(line)
         if was_on and not self.reader.laser_on:
             self._enqueue(["M5"], None, 0.0, "off")             # LightBurn's own M5
+            self.pointer_lit = False
             self.emitter.laser_off()
         pointer = self._pointer_expired_locked()
         armed = self.context.laser_armed()[0]
@@ -492,14 +520,17 @@ class Bridge(object):
             # "G1 F100 S10.2", and on release "S0", "G0", "M5". So a line with M3/M4 or an S word
             # sets the beam. Only the spot pointer answers it, capped; anything else leaves the
             # beam off.
-            upper = line.upper()
-            sets_beam = re.search(r"\bM0*[34]\b", upper) or re.search(r"S\s*[\d.]", upper)
-            if pointer and pointer["kind"] == "spot" and not armed and self.reader.laser_on and sets_beam:
-                if self.reader.power > 0:
-                    self._enqueue(["M3 S%d" % int(min(self.reader.power, pointer["s_max"]))], None, 0.0, "pointer")
-                elif self.pointer_lit:
+            # A dry run fires nothing, and nothing lights while the plugin moves the head itself.
+            if not _SETS_BEAM.search(bare_code(line)) or not self.reader.laser_on:
+                return
+            if self.reader.power <= 0:
+                if self.pointer_lit:
                     self._enqueue(["M5"], None, 0.0, "off")     # the button was released (S0)
-                self.pointer_lit = self.reader.power > 0
+                    self.pointer_lit = False
+            elif (pointer and pointer["kind"] == "spot" and not armed and not self.paused and not self.locked
+                    and not getattr(self.context, "dry_run", False)):
+                self._enqueue(["M3 S%d" % int(min(self.reader.power, pointer["s_max"]))], None, 0.0, "pointer")
+                self.pointer_lit = True
             return
         if mv["fire"] and pointer and not armed and not getattr(self.context, "dry_run", False):
             if pointer["kind"] == "spot":
@@ -531,6 +562,7 @@ class Bridge(object):
                 if why:
                     raise BridgeError(ERR_LOCKED, why)
                 self.job_armed = True                          # held for the rest of this job
+            self.burning = True
         lines = self._start_lines() + self.emitter.emit(mv)
         self._watch_burn(mv, start)
         self.jogging = False
@@ -631,14 +663,20 @@ class Bridge(object):
             if self.paused:
                 return
             self.paused = True
-            if self.emitter is not None and self.emitter.armed:
-                self.sender.send(["M5"], False)                # beam off once the planner drains
-                self.emitter.laser_off()
+            self._pointer_dark_locked()
+            if self.context is not None:
+                # Always an M5, once the planner drains: the job's own may be waiting in the queue
+                # behind burns that will not go out now, and the firmware holds the last power until
+                # one comes. The burn lines still queued need the laser on again: see resume.
+                self.rearm = self.beam
+                self._m5_now_locked()
             self.cond.notify_all()
 
     def resume(self):
         with self.cond:
-            self.paused = False
+            if self.paused and self.rearm:
+                self.queue.appendleft(("M3 S0", None, 0.0, "rearm"))
+            self.paused = self.rearm = False
             self.cond.notify_all()
 
     def _stop_locked(self):
@@ -647,13 +685,13 @@ class Bridge(object):
         self.gen += 1
         self.queue.clear()
         self.inflight.clear()
-        self.paused = False
+        self.paused = self.rearm = self.burning = self.pointer_lit = False
         self.jogging = False
         self.job_armed = False
         self.job = None
         self.busy_until = 0.0
         self.sender.urgent(["M410"])
-        self.sender.send(["M5"], False)
+        self._m5_now_locked()
         if self.reader is not None:
             self.reader.reset()
         if self.emitter is not None:
@@ -664,10 +702,10 @@ class Bridge(object):
     def _soft_stop_locked(self):
         """Beam off behind whatever the printer is still doing; nothing aborted."""
         self.gen += 1
-        self.job_armed = False
+        self.job_armed = self.burning = self.pointer_lit = False
         self.job = None
         self.busy_until = 0.0
-        self.sender.send(["M5"], False)
+        self._m5_now_locked()
         if self.reader is not None:
             self.reader.reset()
         if self.emitter is not None:
@@ -774,8 +812,16 @@ class Bridge(object):
                 line, lb, sec, kind = self.queue.popleft()
                 self.inflight.append((line, lb, sec, kind))
                 self.sender.send([line], True, self.gen)
+                if line.startswith("M3"):
+                    self.beam = kind != "pointer"              # the pointer's beam is never lit again by a resume
+                elif line.startswith("M5"):
+                    self.beam = False
                 sent += 1
+            if self.pointer_lit:
+                self._pointer_expired_locked()                 # the timeout ends a held Fire button too
             self._starvation_guard()
+            if self.burning and self.state() == "Idle" and not self.beam:
+                self.burning = False                           # the burn is over
             if sent:
                 self.cond.notify_all()
         return sent
@@ -786,7 +832,7 @@ class Bridge(object):
             return
         now = self.clock()
         if now - self.last_input >= self.starve_s and self.busy_until - now <= self.low_water_s:
-            self.sender.send(["M5"], False)
+            self._m5_now_locked()
             e.laser_off()
             if self.log:
                 self.log.info("GRBL bridge: LightBurn went quiet after a burn: M5 sent")
