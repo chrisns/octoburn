@@ -225,7 +225,7 @@ class Reader(object):
         if left:
             raise TranslateError("line %d: cannot read %r in %r" % (n, left[:20], raw.strip()))
         w = [(k, v) for k, v in w if not (k == "G" and v in (90.1, 91.1))]     # how arcs count: no arcs here
-        if any(k in "GM" and v != int(v) for k, v in w):
+        if any(k == "E" or k in "GM" and v != int(v) for k, v in w):       # E: "X6e1", or a 3D print
             raise TranslateError("line %d: %r is not supported" % (n, raw.strip()))
         gs = [int(v) for k, v in w if k == "G"]
         ms = [int(v) for k, v in w if k == "M"]
