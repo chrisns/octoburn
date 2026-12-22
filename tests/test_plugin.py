@@ -1923,7 +1923,9 @@ def test_an_upgrade_keeps_the_old_backlash_and_a_new_install_starts_at_zero(modu
     assert migrated(1, dict(esp_url="x")) == dict(bridge_backlash_x=0.52)
     assert migrated(1, dict(bridge_backlash_x=0.0)) == {}
     assert migrated(1, dict(bridge_backlash_x=0.4)) == {}
-    assert migrated(None, {}) == {}
+    assert migrated(None, {}) == {}                            # new
+    assert migrated(None, dict(esp_url="x")) == dict(bridge_backlash_x=0.52)      # old, no version stored
+    assert migrated(1, {}) == dict(bridge_backlash_x=0.52)
     assert migrated(2, {}) == {}
 
 
