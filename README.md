@@ -776,7 +776,9 @@ The link guard watches every line sent and received:
    moves sent, which is as many as the firmware holds.
 2. A second loss before any real `ok`, or a printer that has gone silent, stops the burn: the
    queue is dropped, then M410 (quick stop) and M5. The LightBurn bridge raises an alarm, so
-   LightBurn's job ends. LightBurn's Stop or Disarm clears it.
+   LightBurn's job ends. LightBurn's Stop clears it.
+   An `M5` or `M400` gets longer, 15 s past the end of the motion, because its `ok` comes only when
+   the head has arrived; after that its `ok` is faked too, or nothing would ever be sent again.
 3. If no real `ok` follows within `link_power_s`, the guard turns off `emergency_power_switch`,
    when one is set.
 
