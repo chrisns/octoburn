@@ -177,6 +177,7 @@ def test_a_lost_ok_of_an_m5_or_m400_is_faked_long_after_the_head_arrived():
     for cmd in ("M5", "M400"):
         clock, acts = Clock(), []
         g = linkguard.LinkGuard(fake_ack=lambda: acts.append("fake_ack"), stop=lambda: acts.append("stop"), clock=clock)
+        g.pos.update(X=0.0, Y=0.0)
         for line in ("G0 X0 Y0 F600", "G1 X100 S200 F600"):           # 10 s of motion
             g.sent(line)
             g.received("ok")
@@ -269,10 +270,9 @@ def test_a_printer_that_dies_during_an_m5_loses_its_power_and_one_that_dies_dark
 
 def test_a_second_late_ok_waits_longer_and_never_cuts_the_power():
     g, acts, wait = _guarded()
-    g.sent("G1 X10 F600")
-    g.received("ok")
+    _burn(g)
     g.sent("M400")
-    wait(20)
+    wait(110)
     g.sent("M400")
     wait(50)
     assert acts == ["fake_ack"]
@@ -288,3 +288,28 @@ def test_the_power_can_be_cut_a_second_time():
         wait(90, talking=False)
         g.received("ok")                                                 # switched on again by hand
     assert acts == ["stop", "power"] * 2
+
+
+def test_a_long_travel_from_an_unknown_place_is_not_a_lost_ok():
+    g, acts, wait = _guarded()                                           # just started: no position, no feed
+    g.sent("G0 X10 Y10 Z21 F1500")
+    g.received("ok")
+    g.sent("M3 S0")
+    wait(24)
+    g.received("ok")
+    g.sent("G1 X20 S200 F1500")
+    wait(1)
+    assert acts == []
+
+
+def test_a_late_m5_does_not_use_up_the_burn_lines_one_fake():
+    g, acts, wait = _guarded()
+    _burn(g)
+    g.received("ok")
+    g.sent("M5")
+    wait(120)
+    n = len(acts)
+    assert n and set(acts) == {"fake_ack"}
+    g.sent("G1 X290 S200 F6000")
+    wait(4)
+    assert acts == ["fake_ack"] * (n + 1)                                # not a stop, nor a power cut

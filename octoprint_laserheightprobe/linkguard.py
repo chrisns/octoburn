@@ -31,6 +31,9 @@ PLANNER_MOVES = 32     # at most this many moves sit in the firmware's queue (Ma
                        # doubled for the serial buffer), so only the last 32 sent can still hold an ok back
 
 _POWER_RE = re.compile(r"\bS(\d+(?:\.\d+)?)")
+UNKNOWN_MM = 350.0     # a move from a place nobody knows (after a start, a stop, a relative jog) may be this long
+UNKNOWN_FEED = 600.0   # and at a feed nobody set, this slow
+
 _WORD_RE = re.compile(r"([XYZBF])\s*(-?\d+(?:\.\d+)?)")
 
 
@@ -45,8 +48,11 @@ def _word(cmd):
 
 
 def waits_for_motion(cmd):
-    """Lines whose ok comes once the head has arrived, and M410, which must never block the M5 behind it."""
-    return _word(cmd) in ("M3", "M4", "M5", "M400", "M410")
+    """Lines whose ok comes once the head has arrived, and M410, which must never block the M5 behind it.
+    An M3 only when it lights by itself (Fire): behind any other nothing is lit, and it can wait."""
+    m = _POWER_RE.search((cmd or "").split(";", 1)[0].upper())
+    return _word(cmd) in ("M5", "M400", "M410") or (
+        _word(cmd) in ("M3", "M4") and m is not None and float(m.group(1)) > 0)
 
 
 def is_burn(cmd):
@@ -69,7 +75,8 @@ class LinkGuard(object):
         self.ok_s, self.power_s = float(ok_s), float(power_s)
         self.waiting = None          # (since, cmd) of the line sent after the last ok
         self.alive_at = None         # the last line received that was not an ok
-        self.faked = 0               # oks faked since the last real one
+        self.faked = 0               # oks of burn lines faked since the last real one
+        self.faked_waits = 0         # and of M5s, M400s and the like: those may only have been late
         self.stopped_at = None       # when the guard stopped a burn and is waiting for a real ok
         self.powered_off = False
         self.stopping = False        # an M410 went out and no move since: the planner is empty
@@ -79,6 +86,8 @@ class LinkGuard(object):
         self.pos = {}                # last commanded X/Y/Z/B (absolute mode), for the motion estimate
         self.feed = None             # modal F (mm/min, or deg/min for a B-only move)
         self.relative = False
+        self.unsure = False          # the next move starts from a place, or at a feed, nobody knows
+        self.far_until = None        # when such a move should have ended at the latest
         self.busy_until = None       # when the motion queued so far should end
         self.recent = collections.deque(maxlen=PLANNER_MOVES)   # durations of the last moves sent
 
@@ -111,8 +120,11 @@ class LinkGuard(object):
             else:
                 if axis in self.pos:
                     d2 += (v - self.pos[axis]) ** 2
+                else:
+                    self.unsure = True
                 self.pos[axis] = v
         if not self.feed or self.feed <= 0:
+            self.unsure = True
             return 0.0
         return 60.0 * d2 ** 0.5 / self.feed
 
@@ -122,14 +134,21 @@ class LinkGuard(object):
         if (cmd or "").strip().upper().startswith("M410"):
             self.busy_until = None                    # the queued motion it was waiting out is gone
             self.recent.clear()
-            self.stopping = True
+            self.far_until = None
+            self.stopping = self.unsure = True        # the head stopped somewhere on the way
+        elif _word(cmd).startswith("G"):
+            self.stopping = False
         if is_burn(cmd) or _word(cmd) in ("M3", "M4"):
             self.lit, self.dark_sent = True, False
         elif _word(cmd) == "M5":
             self.dark_sent = True
         seconds = self.move_seconds(cmd)
+        if self.unsure and _word(cmd) in ("G0", "G00", "G1", "G01"):
+            # only for the lines that wait for the head: too long a wait there is harmless, too short a
+            # one fakes the ok of a line that was only waiting. A burn line's own wait stays short.
+            self.unsure = False
+            self.far_until = max(now, self.far_until or now) + 60.0 * UNKNOWN_MM / (self.feed or UNKNOWN_FEED)
         if seconds > 0:
-            self.stopping = False
             self.recent.append(seconds)
             # the queue cannot hold more than the last PLANNER_MOVES moves: a long run of short
             # moves must not push the deadline out (23:54 on 2026-11-23: a real lost ok waited 6 s)
@@ -142,7 +161,7 @@ class LinkGuard(object):
             return
         if line.strip().lower().startswith("ok"):
             self.waiting = None
-            self.faked = 0
+            self.faked = self.faked_waits = 0
             self.stopped_at = None
             self.powered_off = False                  # it answers: the next fault may cut the power again
             if self.dark_sent:
@@ -172,14 +191,15 @@ class LinkGuard(object):
             # lost: without this nothing is ever sent again, and not even LightBurn's Stop gets through.
             # After an M410 there is no motion to wait for, and the M5 behind it must go out now. A second
             # one in a row gets longer: the first may only have been late.
-            wait = self.ok_s if self.stopping else MOTION_OK_S * (4 if self.faked else 1)
+            start = max(start, self.far_until or start)
+            wait = self.ok_s if self.stopping else MOTION_OK_S * (4 if self.faked_waits else 1)
             if now - start <= wait:
                 return
             if alive and now - self.alive_at <= TALKING_S:
                 self._act("fake_ack", "%s waited %.1f s for its ok, %.1f s after the head should have arrived, while "
                                       "the printer kept talking: the ok was lost, faking it"
                           % (cmd.strip(), now - since, now - start))
-                self.faked += 1
+                self.faked_waits += 1
                 self.waiting = None
                 self.fake_ack()
             elif self.lit and self.stopped_at is None and now - max(self.alive_at or since, since) > TALKING_S:
