@@ -1508,11 +1508,11 @@ class LaserHeightProbePlugin(
                                      self._grbl_client)
                 conn.close()
                 continue
+            self._grbl_client = addr[0]                        # here, not in the thread: one at a time
             threading.Thread(target=self._bridge_serve, args=(conn, addr[0]),
                              name="laserheightprobe-grbl-client", daemon=True).start()
 
     def _bridge_serve(self, conn, who):
-        self._grbl_client = who
         self._log_line("LightBurn connected from %s." % who)
         lock = threading.Lock()
 
@@ -1540,7 +1540,10 @@ class LaserHeightProbePlugin(
             except (OSError, socket.error):
                 pass
             self._grbl_client = None
-            self._log_line("LightBurn disconnected (%s): stopped, laser off." % who)
+            if session.refused:
+                self._log_line("That was a web request, not LightBurn (%s): refused." % who)
+            else:
+                self._log_line("LightBurn disconnected (%s): stopped, laser off." % who)
 
     def _bridge_disarm(self, why):
         if self._grbl is not None and self._grbl.context is not None:
