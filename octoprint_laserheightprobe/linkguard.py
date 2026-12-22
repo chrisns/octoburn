@@ -147,7 +147,7 @@ class LinkGuard(object):
             # only for the lines that wait for the head: too long a wait there is harmless, too short a
             # one fakes the ok of a line that was only waiting. A burn line's own wait stays short.
             self.unsure = False
-            self.far_until = max(now, self.far_until or now) + 60.0 * UNKNOWN_MM / (self.feed or UNKNOWN_FEED)
+            self.far_until = max(self.far_until or now, now + 60.0 * UNKNOWN_MM / (self.feed or UNKNOWN_FEED))
         if seconds > 0:
             self.recent.append(seconds)
             # the queue cannot hold more than the last PLANNER_MOVES moves: a long run of short
