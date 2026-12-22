@@ -1061,7 +1061,8 @@ def test_the_reader_thread_survives_a_bug_anywhere():
 @pytest.mark.parametrize("request_", [
     b"POST / HTTP/1.1\r\nHost: 127.0.0.1:2323\r\n\r\n", b"GET /?x=~! HTTP/1.1\r\n\r\n",
     b"OPTIONS / HTTP/1.1\r\n\r\n", b"PRI * HTTP/2.0\r\n\r\n", b"G0X5 / HTTP/1.1\r\n\r\n",
-    b"\x16\x03\x01\x02\x00\x01"])
+    b"\x16\x03\x01\x02\x00\x01", b"\r\nPOST / HTTP/1.1\r\n\r\n", b"A!~? / HTTP/1.1\r\n\r\n",
+    b"BREW /" + b"a" * 400 + b" HTTP/1.1\r\n\r\n"])
 @pytest.mark.parametrize("size", [1, 7, 4096])
 def test_a_web_request_is_dropped_before_anything_in_it_counts(request_, size):
     clock, ctx, sender, bridge, session = flat_rig(armed=False)
@@ -1072,6 +1073,27 @@ def test_a_web_request_is_dropped_before_anything_in_it_counts(request_, size):
     assert session.refused and not session.alive and not session.lines
     session.close()
     assert sender.lines == [] and sender.urgent_lines == []          # not even a stop: a print may be running
+
+
+def test_a_stop_in_the_first_line_waits_for_it_and_a_lone_one_does_not():
+    clock, ctx, sender, bridge, session = flat_rig()
+    session.receive(b"\x18")
+    assert sender.urgent_lines == ["M410"]
+    session.receive(b"G9")
+    session.receive(b"\x18")
+    assert sender.urgent_lines == ["M410"]
+    session.receive(b"0\n")
+    assert sender.urgent_lines == ["M410", "M410"]
+
+
+def test_a_line_that_is_too_long_stops_the_job_and_its_tail_is_not_a_line():
+    clock, ctx, sender, bridge, session = flat_rig()
+    session.receive(b"G90\n")
+    session.lines.clear()
+    session.receive(b"G1 X20" + b" " * 260 + b"\nG1 X200 Y5 S200 F1200\n")
+    lines = [l for g, l in session.lines]
+    assert lines == ["\x00too long", "G1 X200 Y5 S200 F1200"]
+    assert session.handle(lines[0]) == "error:14" and bridge.state() == "Alarm"
 
 
 def test_lightburns_own_openings_are_not_taken_for_a_web_request():

@@ -75,7 +75,7 @@ FLAT_HOP = 80.0          # mm above focus for it: clears a tape roll or a lid be
 Z_MAX = 330.0
 MODULE_REACH = (74.0, 37.0, 40.0, 37.0)   # the 10W's outline round the beam: -X, -Y, +X, +Y (its CAD)
 OBSTACLE_MARGIN = 5.0
-_WORD = re.compile(r"([A-Za-z])\s*(-?\d*\.?\d+)")
+_WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
 _PAREN = re.compile(r"\([^)]*\)")                  # "( )" comments
 # LightBurn names each layer's surface speed in a comment: "; Cut @ 1200 mm/min, 20% power"
 _LAYER_SPEED = re.compile(r";\s*(?:Cut|Scan|Image|Fill|Line)\b.*?@\s*([\d.]+)\s*mm/(min|s)\b", re.I)
@@ -220,6 +220,13 @@ class Reader(object):
         w = words(line)
         if not w:
             raise TranslateError("line %d: cannot read %r" % (n, raw.strip()))
+        # Never act on half a line: an X that did not parse would burn to the wrong place.
+        left = _WORD.sub(" ", line).strip()
+        if left:
+            raise TranslateError("line %d: cannot read %r in %r" % (n, left[:20], raw.strip()))
+        w = [(k, v) for k, v in w if not (k == "G" and v in (90.1, 91.1))]     # how arcs count: no arcs here
+        if any(k in "GM" and v != int(v) for k, v in w):
+            raise TranslateError("line %d: %r is not supported" % (n, raw.strip()))
         gs = [int(v) for k, v in w if k == "G"]
         ms = [int(v) for k, v in w if k == "M"]
         params = dict((k, v) for k, v in w if k not in "GMN")
