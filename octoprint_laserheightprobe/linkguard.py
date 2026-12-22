@@ -185,7 +185,7 @@ class LinkGuard(object):
             return                                    # (after a stop: a real ok, or the power goes)
         since, cmd = self.waiting
         start = max(since, self.busy_until or since)      # the ok may wait for the queued motion
-        alive = self.alive_at is not None and self.alive_at > since
+        alive = self.alive_at is not None and self.alive_at > since and now - self.alive_at <= TALKING_S
         if waits_for_motion(cmd):
             # Its ok comes when the head has arrived. Long after that, with the printer talking, it was
             # lost: without this nothing is ever sent again, and not even LightBurn's Stop gets through.
@@ -195,7 +195,7 @@ class LinkGuard(object):
             wait = self.ok_s if self.stopping else MOTION_OK_S * (4 if self.faked_waits else 1)
             if now - start <= wait:
                 return
-            if alive and now - self.alive_at <= TALKING_S:
+            if alive:
                 self._act("fake_ack", "%s waited %.1f s for its ok, %.1f s after the head should have arrived, while "
                                       "the printer kept talking: the ok was lost, faking it"
                           % (cmd.strip(), now - since, now - start))

@@ -313,3 +313,12 @@ def test_a_late_m5_does_not_use_up_the_burn_lines_one_fake():
     g.sent("G1 X290 S200 F6000")
     wait(4)
     assert acts == ["fake_ack"] * (n + 1)                                # not a stop, nor a power cut
+
+
+def test_a_burn_line_whose_printer_spoke_once_and_died_is_a_silent_printer():
+    g, acts, wait = _guarded()
+    _burn(g)
+    g.sent("G1 X301 S200 F600")
+    wait(6)
+    wait(60, talking=False)
+    assert acts == ["stop", "power"]
