@@ -322,3 +322,14 @@ def test_a_burn_line_whose_printer_spoke_once_and_died_is_a_silent_printer():
     wait(6)
     wait(60, talking=False)
     assert acts == ["stop", "power"]
+
+
+def test_many_moves_from_unknown_places_do_not_add_up():
+    g, acts, wait = _guarded()
+    for _ in range(50):
+        g.relative = True
+        g.sent("G1 Z1 F600")
+        g.relative = False
+        g.sent("G1 Z20 F600")
+        g.received("ok")
+    assert 0 < g.far_until - g.clock() <= 60.0 * linkguard.UNKNOWN_MM / 600 + 1
