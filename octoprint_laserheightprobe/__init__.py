@@ -378,11 +378,16 @@ class LaserHeightProbePlugin(
     def on_settings_migrate(self, target, current):
         """Version 2: X backlash is 0 until it is measured (it was one machine's 0.52 mm). OctoPrint does
         not store a value equal to the default, so an install from before that never saved its 0.52:
-        write it down, or its burns would shift by half a millimetre on the upgrade."""
-        if current is None or current >= 2:
-            return                                          # a new install starts at 0
-        stored = self._settings.global_get(["plugins", self._identifier], merged=False) or {}
-        if "bridge_backlash_x" not in stored:
+        write it down, or its burns would shift by half a millimetre on the upgrade. OctoPrint does not
+        give a new install and one it stored no version for apart (current is None for both), but
+        only an old one has settings or files."""
+        if current is not None and current >= 2:
+            return
+        stored = dict(self._settings.global_get(["plugins", self._identifier], merged=False) or {})
+        stored.pop("_config_version", None)
+        folder = self.get_plugin_data_folder()
+        used = bool(stored) or (os.path.isdir(folder) and any(n.endswith(".json") for n in os.listdir(folder)))
+        if (current is not None or used) and "bridge_backlash_x" not in stored:
             self._settings.set(["bridge_backlash_x"], 0.52)
             self._logger.info("X backlash kept at 0.52 mm, the old default: set it to 0 if it was never "
                               "measured on this machine")
