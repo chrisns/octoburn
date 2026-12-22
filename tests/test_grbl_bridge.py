@@ -1042,7 +1042,7 @@ def test_the_reader_thread_survives_a_bug_anywhere():
     written = []
     session._write = written.append
 
-    def broken(text):
+    def broken(*args):
         raise RuntimeError("a bug")
     bridge.jog = broken
     session.start()
@@ -1104,3 +1104,93 @@ def test_lightburns_own_openings_are_not_taken_for_a_web_request():
     clock, ctx, sender, bridge, session = flat_rig()
     session.receive(b"G90\nPOST / HTTP/1.1\n")                      # only a connection's first line decides
     assert not session.refused
+
+
+# -- what the adversarial review found -------------------------------------------------------------
+
+def test_a_burn_is_over_when_the_printer_says_so_not_when_the_clock_does():
+    clock, ctx, sender, bridge, session = flat_rig()
+    sender.instant = False
+    for l in HEAD + ("G0 X10 Y10", "G1 X20 S200 F1200", "G0 X200 Y200", "G1 X220 S200 F1200", "M5", "M2"):
+        session.handle(l)
+    while bridge.queue or len(bridge.inflight) > 1:       # OctoPrint has written all but the last line
+        bridge.pump()
+        if len(bridge.inflight) > 1:
+            bridge.on_sent(bridge.inflight[0][0], bridge.gen)
+    assert bridge.inflight[0][0] == "M400"                # that one waits for the ok of an M400: the head has not arrived
+    clock.t += 3600
+    bridge.pump()
+    assert bridge.state() == "Run" and bridge.burning
+    assert bridge.door_opened("door") is True and sender.urgent_lines == ["M410"]
+    # ... and once it has gone out the burn is over
+    clock, ctx, sender, bridge, session = flat_rig()
+    for l in HEAD + ("G0 X10 Y10", "G1 X20 S200 F1200", "M5", "M2"):
+        session.handle(l)
+    printer(sender, bridge)
+    clock.t = bridge.busy_until + 0.1
+    bridge.pump()
+    assert not bridge.burning and bridge.state() == "Idle"
+
+
+def test_a_long_overestimate_does_not_hold_the_m5_back_when_lightburn_goes_quiet():
+    clock, ctx, sender, bridge, session = flat_rig()
+    for l in HEAD + ("G0 X10 Y10", "G1 X20 S200 F1200"):
+        session.handle(l)
+    printer(sender, bridge)
+    bridge.busy_until = clock.t + 60                      # counted at LightBurn's 800 mm/min, driven at 3000
+    clock.t += bridge.STARVED_S + 0.1
+    bridge.pump()
+    printer(sender, bridge)
+    assert laser(sender).power == 0
+    session.handle("G1 X30 S200 F1200")                   # and when it does come back, it burns
+    printer(sender, bridge)
+    assert laser(sender).burned[-1].startswith("G1 X30") or "X30.000" in laser(sender).burned[-1]
+
+
+def test_a_pause_with_fire_held_since_before_the_burn_still_rearms_it():
+    clock, ctx, sender, bridge, session = flat_rig()
+    sender.instant = False
+    for l in HEAD + ("G0 X10 Y10", "G1 X100 S200 F1200", "M5"):
+        session.handle(l)
+    printer(sender, bridge, 12)
+    bridge.pointer_lit = True
+    bridge.hold()
+    bridge.resume()
+    printer(sender, bridge)
+    burn_lines = [l for l, c in sender.lines if l.startswith("G1") and " S200 " in l]
+    assert len(laser(sender).burned) == len(burn_lines) and laser(sender).power == 0
+
+
+def test_a_line_or_a_jog_that_a_stop_overtook_does_not_run():
+    clock, ctx, sender, bridge, session = flat_rig()
+    session.handle("G90")
+    gen = session.gen
+    session.receive(b"\x18")
+    n = len(sender.lines)
+    for l in ("G0 X150 Y77", "$J=G90G21 X100 Y100 F800"):
+        with pytest.raises(gb.Reset):
+            session.handle(l, gen)
+    assert len(sender.lines) == n and not bridge.queue
+
+
+def test_a_late_position_does_not_move_the_start_of_a_line_already_taken():
+    clock, ctx, sender, bridge, session = flat_rig()
+    for l in HEAD + ("G0 X10 Y10",):
+        session.handle(l)
+
+    def position():
+        session.handle("G0 X100 Y100")                    # taken while M114 is on its way
+        return 10.0, 10.0, 20.5, 0.0
+    sender.position = position
+    bridge._resync()
+    assert (bridge.reader.u, bridge.reader.v) == (100.0, 100.0)
+
+
+def test_a_new_mode_stops_a_burn_the_printer_still_has():
+    clock, ctx, sender, bridge, session = flat_rig()
+    for l in HEAD + ("G0 X10 Y10", "G1 X60 S200 F1200"):
+        session.handle(l)
+    printer(sender, bridge)
+    assert not bridge.queue and not bridge.inflight and bridge.burning
+    bridge.set_context(None)
+    assert sender.urgent_lines == ["M410"] and laser(sender).power == 0

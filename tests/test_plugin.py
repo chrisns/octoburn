@@ -1999,3 +1999,33 @@ def test_a_stored_gap_that_is_out_of_range_now_is_brought_back(module, tmp_path)
     p._settings.global_get = lambda path, **kw: dict(module_gap=12.0, bridge_backlash_x=0.1)
     p.on_settings_migrate(2, 1)
     assert p._settings.get(["module_gap"]) == 10.0
+
+
+def test_disarming_mid_job_is_an_alarm_so_the_rest_of_the_job_goes_nowhere(module, tmp_path):
+    import time as _t
+    from lhp_pkg import grbl_bridge
+    p = _armed_flat(module, tmp_path)
+    p._api_bridge_laser(dict(laser=True))
+    session = grbl_bridge.GrblSession(p._grbl, lambda text: None)
+    for l in ("(lhp head=10W mode=flat)", "G90", "M3", "G0 X100 Y100", "G91", "G1 X5 S200 F1200"):
+        assert session.handle(l) == "ok"
+    p._api_bridge_laser(dict(laser=False))
+    sent = len(p._grbl.sender.lines)
+    assert p._grbl.sender.urgent_lines == ["M410"] and p._grbl.sender.lines[-1][0] == "M5"
+    assert "disarmed" in session.handle("G1 Y5") and p._grbl.state() == "Alarm"
+    p._grbl.pump()
+    assert len(p._grbl.sender.lines) == sent
+    p._grbl.reset()                                           # LightBurn's Stop
+    p._api_bridge_laser(dict(laser=False))                    # nothing running: no alarm
+    assert p._grbl.state() == "Idle"
+
+
+def test_arming_takes_the_crosshairs_shift_off_the_head(module, tmp_path):
+    import time as _t
+    p = _armed_flat(module, tmp_path)
+    before = (p._grbl.emitter.ox, p._grbl.emitter.oy)
+    p._grbl.set_pointer(dict(kind="cross", dx=21.5, dy=-11.0, until=_t.monotonic() + 300))
+    assert (p._grbl.emitter.ox, p._grbl.emitter.oy) != before
+    p._api_bridge_laser(dict(laser=True))
+    assert p._grbl.pointer_state() is None
+    assert (p._grbl.emitter.ox, p._grbl.emitter.oy) == pytest.approx(before)
