@@ -474,7 +474,7 @@ def parse_bodies(text):
         fields = [f.strip() for f in value.split(",")]
         if not name or len(fields) != 5 or not all(re.match("^%s$" % _NUMBER, f) for f in fields):
             raise SettingsError("module bodies: %r must be \"name = gap, -X, -Y, +X, +Y\" in mm" % line)
-        if name in bodies:
+        if name.lower() in (n.lower() for n in bodies):
             raise SettingsError("module bodies: %r is listed twice" % name)
         numbers = [float(f) for f in fields]
         if not 0.0 <= numbers[0] <= BODY_GAP_LIMIT:
@@ -684,6 +684,9 @@ def purifier_config(raw):
                 hcho=entities["purifier_hcho"], policy=policy, tau_s=config["purifier_tau_s"],
                 enclosure_fan=config["purifier_enclosure_fan"],
                 pointer_s_max=config["pointer_s_max"])
+
+
+LINK_KEYS = ("link_ok_s", "link_power_s", "link_hang_s", "emergency_power_switch")
 
 
 def link_config(raw):

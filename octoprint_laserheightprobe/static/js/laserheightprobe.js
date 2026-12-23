@@ -985,7 +985,7 @@ $(function () {
         self.jobHang = ko.pureComputed(function () {
             var h = (self.job() || {}).hang;
             if (!h) return "";
-            return "The printer's power was cut at " + jobHm(h.wall) + " after its firmware hung mid-burn" +
+            return "The printer stopped answering mid-burn at " + jobHm(h.wall) + ", and its power was cut or must be" +
                    (h.angle ? ": " + h.angle : "") + ". The home marks the measurement stale: clear that on the Rotary tab first.";
         });
         self.jobHangPending = ko.observable(false);

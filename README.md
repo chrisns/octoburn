@@ -964,7 +964,7 @@ has the same B, and then the angle is known. If the rotary was turning, the guar
 2. Send `G92 B<that angle>`.
 3. The home marked the measurement stale. Clear that: **Use it as it is** with a reason, or the housing check.
 4. Press **The angle is restored** (`job_hang_ack`). Until then the job queue burns nothing, even after an OctoPrint
-   restart.
+   restart. The plugin's own correction for a power cycle keeps out of it, so the `G92` is needed.
 
  Over the 33.7 hours of streaming in the logs of 25 to 30 November
 2026 the printer was never silent for more than 2.1 s, so 8 s leaves a wide margin.
