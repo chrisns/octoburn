@@ -1098,6 +1098,60 @@ def test_a_power_cycle_with_b_away_from_zero_keeps_the_object_angle(module, tmp_
     assert json.load(open(os.path.join(str(tmp_path), "b_frame.json")))["shift"] == pytest.approx(-38.0)
 
 
+def test_after_the_guards_power_cut_the_angle_is_put_back_once_not_twice(module, tmp_path):
+    p = make_plugin(module, Rig(), tmp_path)
+    p._b_frame = dict(last_b=0.0, shift=5.0, check=False)
+    p.gcode_received(None, M114_B % (-24.5, -21778))
+    p._hang = dict(wall=1.0, last_b=-27.0)                 # the note asks for G92 B-27
+    p._b_frame_reconnected()
+    p.gcode_received(None, M114_B % (0.0, 0))
+    assert p._b_frame["shift"] == 5.0
+    p.gcode_received(None, M114_B % (-27.0, -24000))       # after the G92
+    assert p._b_frame["shift"] == 5.0 and p._b_frame["last_b"] == -27.0
+    # power cycled again before the note is acknowledged: the usual correction, and no second G92
+    p._b_frame_reconnected()
+    p.gcode_received(None, M114_B % (0.0, 0))
+    assert p._b_frame["shift"] == pytest.approx(-22.0)
+    from lhp_pkg import linkguard
+    assert "do not send G92 again" in linkguard.angle_text(p._hang)
+
+
+def test_a_head_swap_long_after_an_unacknowledged_cut_is_corrected_as_usual(module, tmp_path):
+    p = make_plugin(module, Rig(), tmp_path)
+    p._b_frame = dict(last_b=0.0, shift=0.0, check=False)
+    p._hang = dict(wall=1.0, last_b=-27.0)
+    p._b_frame_reconnected()
+    p.gcode_received(None, M114_B % (0.0, 0))
+    p.gcode_received(None, M114_B % (90.0, 80000))
+    p._b_frame_reconnected()
+    p.gcode_received(None, M114_B % (0.0, 0))
+    assert p._b_frame["shift"] == pytest.approx(90.0)
+
+
+def test_an_uncertain_angle_stays_uncertain_in_the_kept_note(module, tmp_path):
+    from lhp_pkg import linkguard
+    p = make_plugin(module, Rig(), tmp_path)
+    p._link = type("Link", (), dict(hang=dict(at=1.0, silent_s=9.0, last_b=-20.0, b_from=-20.0, b_to=-20.0, b_sure=False)))()
+    p._link_hang_keep()
+    kept = json.load(open(os.path.join(str(tmp_path), "hang.json")))
+    assert "on its way to B-20.000" in linkguard.angle_text(kept) and "G92 B-20" not in linkguard.angle_text(kept)
+
+
+def test_a_newer_power_cut_replaces_the_angle_of_an_older_one(module, tmp_path):
+    p = make_plugin(module, Rig(), tmp_path)
+    p._link = type("Link", (), dict(hang=dict(at=1.0, silent_s=9.0, last_b=-30.0, last_line="a")))()
+    p._link_hang_keep()
+    kept = p._hang
+    p._link_hang_keep()
+    assert p._hang is kept and p._hang["last_b"] == -30.0
+    p._link.hang = dict(at=2.0, silent_s=9.0, last_b=None, last_line="flat")
+    p._link_hang_keep()
+    assert p._hang["last_b"] == -30.0                      # a flat job knows no angle
+    p._link.hang = dict(at=3.0, silent_s=9.0, last_b=-75.0, last_line="b")
+    p._link_hang_keep()
+    assert p._hang["last_b"] == -75.0 and json.load(open(os.path.join(str(tmp_path), "hang.json")))["last_b"] == -75.0
+
+
 def test_a_reconnect_without_a_reset_changes_nothing(module, tmp_path):
     p = make_plugin(module, Rig(), tmp_path)
     p._b_frame = dict(last_b=0.0, shift=5.0, check=False)

@@ -16,7 +16,7 @@ def test_a_module_body_is_read_from_the_settings():
 
 @pytest.mark.parametrize("text", ["40W = 8", "40W = 8, 60, 50, 60", "= 8, 60, 50, 60, 50", "40W = 8, -60, 50, 60, 50",
                                   "40W = 8, 0, 50, 60, 50", "40W = -1, 60, 50, 60, 50", "40W = 600, 60, 50, 60, 50",
-                                  "40W = nan, 60, 50, 60, 50", "40W = 8, 60, 50, 60, 50\n40W = 9, 60, 50, 60, 50"])
+                                  "40W = nan, 60, 50, 60, 50", "40W = 8, 60, 50, 60, 50\n40w = 9, 60, 50, 60, 50"])
 def test_a_body_that_is_not_whole_is_refused(text):
     with pytest.raises(settings.SettingsError, match="module bodies"):
         settings.parse_bodies(text)

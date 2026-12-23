@@ -313,6 +313,28 @@ def test_a_power_cut_with_a_burn_line_waiting_keeps_the_angle_too():
     assert "send G92 B%.3f" % b in linkguard.angle_text(g.hang)
 
 
+def test_one_report_long_ago_does_not_make_silence_a_hang():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts)
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
+    for _ in range(10):
+        clock.t += 1.0
+        g.received("ok")
+    g.sent("M400")
+    silence(g, clock, 30.0)
+    assert acts == [] and g.hang is None
+
+
+def test_the_first_turn_of_a_job_is_not_given_as_certain():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts)
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
+    g.sent("G0 X10 B-20 F3000")
+    silence(g, clock, 12.0)
+    text = linkguard.angle_text(g.hang)
+    assert "on its way to B-20.000" in text and "G92 B-20" not in text
+
+
 def test_the_angle_is_a_range_when_the_rotary_was_turning():
     clock, acts = Clock(), []
     g = hang_guard(clock, acts)

@@ -125,7 +125,7 @@ class JobIO(object):
         hang = getattr(p, "_hang", None)
         if hang:
             angle = linkguard.angle_text(hang)
-            raise JobHold("the printer's power was cut at %s after its firmware hung mid-burn%s. Nothing burns until "
+            raise JobHold("the printer stopped answering mid-burn at %s, and its power was cut or must be%s. Nothing burns until "
                           "the rotary's angle is put back and you say so (\"The angle is restored\")"
                           % (time.strftime("%H:%M on %d %b", time.localtime(hang.get("wall") or 0)),
                              ": " + angle if angle else ""))

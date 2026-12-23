@@ -69,3 +69,11 @@ def test_over_a_real_socket_pair():
         thread.join()
         server.close()
     assert seen == [b"PING"]
+
+
+def test_lightburns_computer_may_be_given_by_name(monkeypatch):
+    from lhp_pkg import lightburn_udp
+    monkeypatch.setattr(lightburn_udp.socket, "gethostbyname", lambda name: {"laser-mac.test": "192.0.2.7"}[name])
+    sock = FakeSocket([(b"OK", ("192.0.2.7", 19840))])
+    assert LightBurnUdp("laser-mac.test", make_socket=lambda: sock).ping()
+    assert sock.sent == [(b"PING", ("192.0.2.7", 19840))]

@@ -451,8 +451,10 @@ class LaserHeightProbePlugin(
         try:
             # safe_z and z_floor may still be unset here; every job requires them.
             routine_config(merged, require_heights=False)
-            config_module.link_config(merged)
-            config_module.job_config(merged)
+            if any(k in (data or {}) for k in config_module.LINK_KEYS):      # (not for an old bad value elsewhere)
+                config_module.link_config(merged)
+            if any(k in (data or {}) for k in ("lightburn_host", "job_notify_service")):
+                config_module.job_config(merged)
         except SettingsError as exception:
             self._logger.warning("refused a settings save: %s", exception)
             raise ValueError(str(exception))
@@ -1167,7 +1169,7 @@ class LaserHeightProbePlugin(
                 record["summary"]["stale"] = None
         else:
             record["complete"] = False
-            record["stale"] = dict(time=time.time(), reason=(
+            record["stale"] = dict(time=time.time(), was_complete=False, reason=(
                 "%s, and its place in the chuck has not been checked on this clamping: look at it on "
                 "this clamping, then press Use it as it is with a reason, or measure again" % why))
         record["installed"] = dict(at=time.time(), why=why, trusted=bool(trusted), replaced=kept)
@@ -1452,12 +1454,14 @@ class LaserHeightProbePlugin(
                 self._logger.exception("link guard")
 
     def _link_hang_keep(self):
-        """The hang rule fired: keep what it knew on disk (hang.json), so that after the power cycle,
-        and an OctoPrint restart with it, nothing is burned until the rotary's angle is put back."""
+        """The guard cut the power, or asked for it: keep what it knew on disk (hang.json), so that after the
+        power cycle, and an OctoPrint restart with it, nothing is burned until the rotary's angle is put
+        back. A newer cut replaces an older one. Nothing to keep when the rotary has not been turned."""
         h = self._link.hang
-        if h and not getattr(self, "_hang", None):
+        if h and h.get("last_b") is not None and h is not getattr(self, "_hang_kept", None):
+            self._hang_kept = h
             self._hang = dict(wall=time.time(), last_b=h.get("last_b"), b_from=h.get("b_from"), b_to=h.get("b_to"),
-                              angle=linkguard.angle_text(h), last_line=h.get("last_line"),
+                              b_sure=h.get("b_sure", True), angle=linkguard.angle_text(h), last_line=h.get("last_line"),
                               silent_s=h.get("silent_s"))
             self._write_json(HANG_FILE, self._hang)
             if self._queue is not None:
@@ -1476,15 +1480,13 @@ class LaserHeightProbePlugin(
         if not hang:
             raise ValueError("no hang is waiting to be acknowledged")
         if not data.get("angle_restored"):
-            raise ValueError("say angle_restored: true once G28 and G92 B%s have been sent"
-                             % ("%.3f" % hang["last_b"] if hang.get("last_b") is not None else "<angle>"))
+            raise ValueError("say angle_restored: true once it is done: %s" % linkguard.angle_text(hang))
         self._hang = None
         self._keep_json(HANG_FILE, None)
         link = getattr(self, "_link", None)
         if link is not None:
             link.hang, link.powered_off, link.stopped_at, link.silent_since = None, False, None, None
-        self._log_line("Hang acknowledged: the rotary's angle is said to be restored (it was B%s). The link guard is "
-                       "watching again." % ("%.3f" % hang["last_b"] if hang.get("last_b") is not None else "?"))
+        self._log_line("Hang acknowledged: the rotary's angle is said to be restored. The link guard is watching again.")
         return dict(ok=True, job=self._queue_status())
 
     def _link_stop(self):
@@ -3917,7 +3919,23 @@ class LaserHeightProbePlugin(
         if f.get("check"):
             f["check"] = False
             last = float(f.get("last_b") or 0.0)
-            if abs(b) < 1e-6 and count == 0 and abs(last) > 1e-6:
+            hang = getattr(self, "_hang", None) or {}
+            reset = abs(b) < 1e-6 and count == 0
+            if reset and hang.get("last_b") is not None and not hang.get("reset_seen"):
+                # After the guard's power cut the angle is put back by hand (G92 B, the hang's own note):
+                # a shift here as well would turn the next band by the same angle twice. This once only.
+                hang["reset_seen"] = True
+                self._write_json(HANG_FILE, hang)
+                f["last_b"] = b
+                self._b_frame_save(force=True)
+                self._log_line("Reconnected after the guard cut the power: the rotary's angle waits for your G92 B.")
+                return
+            if reset and abs(last) > 1e-6:
+                if hang.get("last_b") is not None:
+                    # another power cycle after the G92: carried over below, so it must not be sent again
+                    hang["angle"] = ("the angle you put back was carried over the last power cycle: do not send G92 again. "
+                                     "Home (G28) if you have not")
+                    self._write_json(HANG_FILE, hang)
                 f["shift"] = float(f.get("shift") or 0.0) + last
                 f["last_b"] = 0.0
                 self._b_frame_save(force=True)
@@ -5363,7 +5381,9 @@ class LaserHeightProbePlugin(
             r = self._rotary
             if (r is not None and not shift.get("moved") and r.get("frame") == "home"
                     and str((r.get("stale") or {}).get("reason", "")).startswith("X homed again")):
-                r["complete"] = bool(r.pop("stale").get("was_complete", True))
+                # (marked by a version that did not write was_complete: is every part of it there?)
+                whole = all(r.get(k) is not None for k in ("runout", "stations", "free_end", "shoulder"))
+                r["complete"] = bool(r.pop("stale").get("was_complete", whole))
                 if isinstance(r.get("summary"), dict):
                     r["summary"]["stale"] = None
                 text += " The housing is where the measurement found it: X is in the same frame, the measurement holds."

@@ -84,10 +84,15 @@ _REPORT_RE = re.compile(r"^\s*T\d?:")
 def angle_text(hang):
     """How to get the rotary's angle back after a power cut. The B sent last may not have been reached:
     the firmware holds some moves. Along a raster line they all have the same B, and then it is sure."""
+    if hang.get("angle"):
+        return hang["angle"]                     # as worked out when it was kept
     b = hang.get("last_b")
     if b is None:
         return ""
     lo, hi = hang.get("b_from"), hang.get("b_to")
+    if not hang.get("b_sure", True):
+        return ("the rotary was on its way to B%.3f, or there. After power-on, home (G28) with the same head on as before, "
+                "find the real angle against the work, then send G92 B<that angle>" % b)
     if lo is None or hi is None or hi - lo < 0.01:
         return "the rotary was at B%.3f. After power-on, home (G28) with the same head on as before, then send G92 B%.3f" % (b, b)
     return ("the rotary was turning, somewhere between B%.3f and B%.3f (the last B sent was B%.3f). After power-on, home "
@@ -112,7 +117,7 @@ class LinkGuard(object):
         self.last_sent = None                # the last line sent (for the hang report)
         self.last_burn_line = None           # ... before the guard's own stop
         self.hang = None                     # dict(at, silent_s, last_b, b_from, b_to, last_line) once the power was cut
-        self.reports = False                 # the printer sends temperature reports by itself (not in an ok)
+        self.report_at = None                # the last temperature report the printer sent by itself (not in an ok)
         self.recent_b = collections.deque(maxlen=PLANNER_MOVES)  # the last B places sent: the head may be at any of them
         self.stop_b = None                   # (last B, lowest, highest) when the guard stopped the burn
         self.waiting = None          # (since, cmd) of the line sent after the last ok
@@ -166,7 +171,7 @@ class LinkGuard(object):
                     self.unsure = True
                 self.pos[axis] = v
         if "B" in self.pos:
-            self.recent_b.append(self.pos["B"])
+            self.recent_b.append(self.pos["B"])      # (after every move, turning or not)
         if not self.feed or self.feed <= 0:
             self.unsure = True
             return 0.0
@@ -208,7 +213,7 @@ class LinkGuard(object):
             self.heard_at = self.clock()
             self.silent_since = None
             if _REPORT_RE.match(line):
-                self.reports = True
+                self.report_at = self.heard_at
         if line.strip().lower().startswith("ok"):
             self.waiting = None
             self.faked = self.faked_waits = 0
@@ -222,9 +227,10 @@ class LinkGuard(object):
     # -- the check (called a few times a second) ---------------------------------------------
     def _hang_step(self, now):
         """The total hang: True when the power was cut for it."""
-        # (a printer that never reports by itself is silent through every long move: no hang can be told)
-        if not self.hang_s or self.running is None or self.powered_off or not self.reports:
+        if not self.hang_s or self.running is None or self.powered_off:
             return False
+        if self.report_at is None or self.heard_at - self.report_at > self.hang_s:
+            return False                     # it was not reporting by itself: silent through every long move, not hung
         try:
             running = bool(self.running())
         except Exception:                                          # noqa: BLE001
@@ -273,6 +279,7 @@ class LinkGuard(object):
         """The power goes: whatever the reason, the firmware forgets the rotary's angle. Keep it."""
         self.hang = dict(at=now, silent_s=round(silent_s, 1), last_b=b[0] if b else None,
                          b_from=b[1] if b else None, b_to=b[2] if b else None,
+                         b_sure=len(self.recent_b) >= PLANNER_MOVES,
                          last_line=(self.last_burn_line or self.last_sent or "").strip())
 
     def step(self):
