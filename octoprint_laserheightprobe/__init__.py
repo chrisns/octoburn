@@ -460,6 +460,7 @@ class LaserHeightProbePlugin(
             raise ValueError(str(exception))
         octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
         self._air_reconfigure()
+        self._link_reconfigure()
 
     def get_settings_restricted_paths(self):
         # the Home Assistant token: admins only, never in a page for other users
@@ -1416,7 +1417,8 @@ class LaserHeightProbePlugin(
                     ledger=q.export())
 
     # -- the serial link guard (linkguard.py) ----------------------------------------------
-    def _link_start(self):
+    def _link_read(self):
+        """The guard's settings; a bad one costs the times, or at worst the power cut, and is logged."""
         try:
             cfg = config_module.link_config(self._config())
         except SettingsError as exception:
@@ -1429,7 +1431,19 @@ class LaserHeightProbePlugin(
             except SettingsError:
                 cfg = dict(ok_s=2.0, power_s=3.0, hang_s=8.0, switch="", ha_url="", ha_token="")
                 self._log_line("Link guard: bad settings (%s): using the defaults, NO POWER CUT." % exception)
+        return cfg
+
+    def _link_reconfigure(self):
+        """Settings saved: the running guard gets them at once, not at the next start of OctoPrint."""
+        if getattr(self, "_link", None) is None:
+            return
+        cfg = self._link_read()
         self._link_cfg = cfg
+        self._link.ok_s, self._link.power_s = float(cfg["ok_s"]), float(cfg["power_s"])
+        self._link.hang_s = float(cfg.get("hang_s") or 0.0)
+
+    def _link_start(self):
+        cfg = self._link_cfg = self._link_read()
         self._link = linkguard.LinkGuard(fake_ack=self._printer.fake_ack, stop=self._link_stop,
                                          power_off=self._link_power_off, log=self._log_line,
                                          ok_s=cfg["ok_s"], power_s=cfg["power_s"],

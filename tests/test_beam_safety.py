@@ -653,6 +653,23 @@ def test_a_hang_time_the_guard_would_refuse_cannot_be_saved(module, tmp_path):
     p.on_settings_save(dict(link_hang_s=6))
 
 
+def test_a_saved_power_switch_works_at_once_not_after_a_restart(module, tmp_path):
+    """Found on the real printer, 2026-12-23: the switch and its Home Assistant address were saved, and the
+    guard went on without a power cut until OctoPrint was restarted."""
+    p = tp.make_plugin(module, tp.Rig(), tmp_path)
+    p._settings.values.update(purifier_ha_token="t", purifier_ha_url="", emergency_power_switch="")
+    p._link_start()
+    try:
+        assert not p._link_cfg["switch"]
+        p.on_settings_save(dict(emergency_power_switch="switch.printer", purifier_ha_url="http://ha.test", link_hang_s=9))
+        assert (p._link_cfg["switch"], p._link_cfg["ha_url"]) == ("switch.printer", "http://ha.test")
+        assert p._link.hang_s == 9.0
+        p.on_settings_save(dict(emergency_power_switch=""))
+        assert not p._link_cfg["switch"]
+    finally:
+        p._link_running = False
+
+
 def test_a_bad_time_in_the_settings_does_not_lose_the_power_switch(module, tmp_path):
     p = tp.make_plugin(module, tp.Rig(), tmp_path)
     p._settings.values.update(link_hang_s=3, emergency_power_switch="switch.printer", purifier_ha_url="http://ha.test",
