@@ -781,6 +781,325 @@ $(function () {
                 " mm; within a result SD " + (s.within_sd === null ? "-" : s.within_sd.toFixed(3)) + " mm.";
         });
 
+
+        // -- the job queue (Job pane): a list of LightBurn files burned in order ------------
+        self.job = ko.observable(null);
+        self.jobMessage = ko.observable("");
+        self.jobHoldAt = ko.observable("");          // "23:00": no band is started that would end after it
+        self.jobStartAt = ko.observable("");         // "06:05": wait until then
+        self.jobRehearse = ko.observable(false);
+        self.jobFolder = ko.observable("");
+        self.jobStopPending = ko.observable(false);
+        self.jobClearPending = ko.observable(false);
+        self.jobRetryPending = ko.observable("");
+        self.jobTick = ko.observable(0);             // moves every second, so countdowns run between refreshes
+        var jobFetched = 0;                          // when the status shown was read (ms)
+
+        function two(v) { return (v < 10 ? "0" : "") + v; }
+        function jobHm(t) { var d = new Date(t * 1000); return two(d.getHours()) + ":" + two(d.getMinutes()); }
+        function jobDur(seconds) {
+            var s = Math.max(0, Math.round(seconds || 0));
+            var h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+            if (m === 60) { h += 1; m = 0; }
+            if (h) return h + " h " + two(m) + " min";
+            return m ? m + " min" : "under a minute";
+        }
+        var JOB_BAND = {
+            pending: "to burn", running: "burning", done: "done", failed: "does not match its plan",
+            partial: "part burned", interrupted: "interrupted", skipped: "skipped", rehearsed: "rehearsed"
+        };
+        self.jobState = ko.pureComputed(function () { return (self.job() || {}).state || "empty"; });
+        self.jobBusy = ko.pureComputed(function () { var st = self.jobState(); return st === "running" || st === "waiting"; });
+        self.jobReport = ko.pureComputed(function () { return (self.job() || {}).report || {}; });
+        self.jobAge = function () { self.jobTick(); return jobFetched ? (Date.now() - jobFetched) / 1000 : 0; };
+        self.jobBanner = ko.pureComputed(function () {
+            var j = self.job() || {}, r = j.report || {}, st = self.jobState();
+            var left = j.remaining_seconds || 0;
+            if (st === "running") {
+                var c = j.current || {};
+                var phase = {checking: "Checking the machine and LightBurn", loading: "Loading the file in LightBurn",
+                             starting: "Starting it", verifying: "Checking the burn against the plan"}[c.phase];
+                if (c.phase === "burning" && c.elapsed != null) {
+                    phase = uiClock(c.elapsed + self.jobAge()) + " of about " + uiClock(c.seconds);
+                }
+                return {css: "lhp-job-run", icon: "fas fa-fire", title: (j.dry_run ? "Rehearsing " : "Burning ") + (c.id || ""),
+                        text: phase || "Working"};
+            }
+            if (st === "waiting") {
+                return {css: "lhp-job-wait", icon: "far fa-clock", title: "Waiting until " + jobHm(j.start_at),
+                        text: "Then burning " + (j.hold_at ? "until " + jobHm(j.hold_at) : "to the end") +
+                              ". Nothing moves until then."};
+            }
+            if (st === "needs_you") return {css: "lhp-job-need", icon: "fas fa-hand-paper", title: "Needs you", text: j.reason};
+            if (st === "held") return {css: "lhp-job-held", icon: "fas fa-pause-circle", title: "Held", text: j.reason};
+            if (st === "ready") {
+                return {css: "lhp-job-held", icon: "fas fa-play-circle", title: "Ready",
+                        text: (r.pending || 0) + " band" + (r.pending === 1 ? "" : "s") + " to burn, about " + jobDur(left) + "."};
+            }
+            if (st === "finished") {
+                return {css: "lhp-job-done", icon: "fas fa-check-circle", title: "Finished",
+                        text: (r.done || 0) + " bands, " + jobDur(r.beam_seconds) + " of beam, every band checked against " +
+                              "its plan. Look at the work before you unclamp it."};
+            }
+            return {css: "lhp-job-empty", icon: "fas fa-layer-group", title: "No job loaded",
+                    text: "Load a plan: its bands are burned in order, each one checked against the plan."};
+        });
+        self.jobSafe = ko.pureComputed(function () { var j = self.job(); return !j || !!j.safe_to_open; });
+        self.jobSafeText = ko.pureComputed(function () {
+            if (self.jobSafe()) return "Safe to open the door: the laser is off";
+            return self.uiArmed() ? "Laser armed: keep the door shut" : "The machine is moving";
+        });
+        self.jobSummary = ko.pureComputed(function () {
+            var j = self.job() || {}, r = j.report || {};
+            if (!r.total) return "";
+            var parts = [(r.done || 0) + " of " + r.total + " bands"];
+            if (r.beam_seconds) parts.push(jobDur(r.beam_seconds) + " of beam");
+            if (r.pending) {
+                var left = Math.max(0, (j.remaining_seconds || 0) - (self.jobState() === "running" ? self.jobAge() : 0));
+                parts.push("about " + jobDur(left) + " left");
+                if (self.jobState() === "running") parts.push("ends about " + jobHm(Date.now() / 1000 + left));
+            }
+            return parts.join(" · ");
+        });
+        self.jobPercent = ko.pureComputed(function () {
+            var r = self.jobReport();
+            return r.total ? Math.round(100 * (r.done || 0) / r.total) : 0;
+        });
+        self.jobStrip = ko.pureComputed(function () {
+            var groups = [], last = null;
+            ((self.job() || {}).bands || []).forEach(function (b) {
+                if (!last || last.name !== b.plan) { last = {name: b.plan, done: 0, total: 0, bands: []}; groups.push(last); }
+                last.total += 1;
+                if (b.state === "done") last.done += 1;
+                last.bands.push({id: b.id, css: "lhp-band lhp-band-" + b.state,
+                                 title: b.id + ": " + (JOB_BAND[b.state] || b.state) + (b.note ? " (" + b.note + ")" : "")});
+            });
+            return groups;
+        });
+        self.jobOpen = ko.pureComputed(function () {
+            return ((self.job() || {}).bands || []).filter(function (b) {
+                return ["failed", "partial", "interrupted"].indexOf(b.state) >= 0;
+            }).map(function (b) { return {id: b.id, state: JOB_BAND[b.state] || b.state, note: b.note || ""}; });
+        });
+        self.jobLast = ko.pureComputed(function () {
+            var l = (self.job() || {}).last;
+            if (!l) return null;
+            var ok = l.state === "done";
+            return {ok: ok, icon: ok ? "fas fa-check-circle" : "fas fa-exclamation-circle",
+                    text: l.id + ": " + Math.round(l.burn_mm || 0) + " mm burned (plan " + Math.round(l.expect_mm) + ")" +
+                          (ok ? ", in its place" : "") + ((l.problems || []).length ? ". " + l.problems.join("; ") : "") +
+                          ((l.notes || []).length ? ". Note: " + l.notes.join("; ") : "")};
+        });
+        self.jobHolds = ko.pureComputed(function () {
+            var j = self.job() || {}, out = [];
+            if (j.hold_requested) out.push("Holding after this band.");
+            if (j.hold_at && self.jobBusy()) out.push("Holds at " + jobHm(j.hold_at) + ": no band is started that would end after it.");
+            return out.join(" ");
+        });
+        self.jobJoins = ko.pureComputed(function () {
+            return (self.jobReport().joins || []).map(function (x) {
+                return "After " + x.after + (x.y_deg != null ? ", at " + x.y_deg.toFixed(1) + " deg round the object" : "") +
+                       (x.at ? " (stopped " + jobHm(x.at) + ")" : "");
+            });
+        });
+        self.jobNotes = ko.pureComputed(function () {
+            return (self.jobReport().notes || []).map(function (n) { return n.band + ": " + n.note; });
+        });
+        self.jobReportLine = ko.pureComputed(function () {
+            var r = self.jobReport();
+            function m(mm) { return (Math.round((mm || 0) / 100) / 10).toFixed(1) + " m"; }
+            return (r.done || 0) + " bands, " + m(r.burn_mm) + " burned (plan " + m(r.plan_mm) + ")" +
+                   (r.energy_j ? ", " + (Math.round(r.energy_j / 100) / 10).toFixed(1) + " kJ" : "") + ".";
+        });
+        self.jobPlans = ko.pureComputed(function () {
+            return ((self.job() || {}).plans || []).map(function (p) {
+                return {name: p.name, detail: p.bands + " bands, " + p.mode + ", in " + p.folder};
+            });
+        });
+        self.jobLightBurn = ko.pureComputed(function () {
+            var host = (self.job() || {}).lightburn;
+            return host ? " (" + host + ")" : "";
+        });
+        self.rotaryStale = ko.pureComputed(function () {
+            var r = self.rotary();
+            return r && r.stale ? (r.stale.reason || "no reason given") : "";
+        });
+        self.jobEvents = ko.pureComputed(function () {
+            return ((self.job() || {}).events || []).slice().reverse().map(function (e) { return jobHm(e[0]) + "  " + e[1]; });
+        });
+        self.jobNeedsRebind = ko.pureComputed(function () {
+            var j = self.job() || {};
+            return j.state === "needs_you" && /measurement or the rotary's angle frame has changed/.test(j.reason || "");
+        });
+        self.jobCanStart = ko.pureComputed(function () {
+            var st = self.jobState();
+            return self.canProbe() && (self.jobReport().pending || 0) > 0 && !self.running() &&
+                   (st === "ready" || st === "held" || st === "needs_you");
+        });
+        self.jobShowRun = ko.pureComputed(function () {
+            return self.jobBusy() || (self.jobReport().pending || 0) > 0;
+        });
+        self.jobStartLabel = ko.pureComputed(function () {
+            if (self.jobStartAt()) return "Start at " + self.jobStartAt();
+            if (self.jobRehearse()) return "Rehearse (beam off)";
+            return (self.jobReport().done || 0) > 0 || self.jobState() === "held" ? "Resume" : "Start";
+        });
+        function jobDone(out) {
+            if (out && out.job) { self.job(out.job); jobFetched = Date.now(); }
+            self.refresh();
+        }
+        function jobFail(response) { self.jobMessage(errorText(response)); }
+        self.jobStart = function () {
+            self.jobMessage("");
+            command("job_start", {hold_at: self.jobHoldAt() || null, start_at: self.jobStartAt() || null,
+                                  dry_run: !!self.jobRehearse()}).done(jobDone).fail(jobFail);
+        };
+        self.jobHold = function () { self.jobMessage(""); command("job_hold", {}).done(jobDone).fail(jobFail); };
+        self.jobHoldSet = function () {
+            self.jobMessage("");
+            command("job_hold", self.jobHoldAt() ? {at: self.jobHoldAt()} : {clear: true}).done(jobDone).fail(jobFail);
+        };
+        var jobTimer = null;
+        function twice(flag, value, run) {
+            if (flag() !== value) {
+                flag(value);
+                window.clearTimeout(jobTimer);
+                jobTimer = window.setTimeout(function () { flag(typeof value === "string" ? "" : false); }, 5000);
+                return;
+            }
+            flag(typeof value === "string" ? "" : false);
+            run();
+        }
+        self.jobStop = function () {
+            twice(self.jobStopPending, true, function () { command("job_stop", {}).done(jobDone).fail(jobFail); });
+        };
+        self.jobClear = function () {
+            twice(self.jobClearPending, true, function () { command("job_clear", {}).done(jobDone).fail(jobFail); });
+        };
+        self.jobBand = function (id, action) {
+            self.jobMessage("");
+            var run = function () { command("job_band", {id: id, action: action}).done(jobDone).fail(jobFail); };
+            if (action === "retry") twice(self.jobRetryPending, id, run); else run();
+        };
+        self.jobRebind = function () { command("job_rebind", {}).done(jobDone).fail(jobFail); };
+        self.jobHang = ko.pureComputed(function () {
+            var h = (self.job() || {}).hang;
+            if (!h) return "";
+            var b = h.last_b === null || h.last_b === undefined ? null : h.last_b.toFixed(3);
+            return "The printer's power was cut at " + jobHm(h.wall) + " after its firmware hung mid-burn" +
+                   (b !== null ? ". The rotary was at B" + b + ": switch the printer on, send a plain G28, then G92 B" + b : "") + ".";
+        });
+        self.jobHangPending = ko.observable(false);
+        self.jobHangAck = function () {
+            twice(self.jobHangPending, true, function () {
+                command("job_hang_ack", {angle_restored: true}).done(jobDone).fail(jobFail);
+            });
+        };
+        self.jobLoadFiles = function (vm, event) {
+            var files = Array.prototype.slice.call(event.target.files || []);
+            if (!files.length) return;
+            self.jobMessage("");
+            var plans = [], left = files.length;
+            files.sort(function (a, b) { return a.name < b.name ? -1 : 1; }).forEach(function (file, i) {
+                var reader = new FileReader();
+                reader.onload = function () {
+                    try { plans[i] = JSON.parse(reader.result); }
+                    catch (e) { self.jobMessage(file.name + " is not a plan file (" + e.message + ")."); plans[i] = null; }
+                    left -= 1;
+                    if (left === 0 && plans.every(function (p) { return p; })) {
+                        command("job_load", {plans: plans, folder: self.jobFolder() || null}).done(jobDone).fail(jobFail);
+                    }
+                };
+                reader.readAsText(file);
+            });
+            event.target.value = "";
+        };
+        function saveJson(name, value) {
+            var blob = new Blob([JSON.stringify(value, null, 1)], {type: "application/json"});
+            var link = document.createElement("a");
+            link.href = window.URL.createObjectURL(blob);
+            link.download = name;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            window.setTimeout(function () { window.URL.revokeObjectURL(link.href); }, 1000);
+        }
+        self.jobDownload = function () {
+            command("job_report", {}).done(function (out) {
+                var d = new Date();
+                saveJson("octoburn-job-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" +
+                         two(d.getHours()) + two(d.getMinutes()) + ".json",
+                         {octoburn_ledger: out.octoburn_ledger, saved: out.saved, report: out.report, plans: out.plans});
+            }).fail(jobFail);
+        };
+
+        // -- saved objects (Rotary pane): rotary measurements kept by name ------------------
+        self.objLibrary = ko.observableArray([]);
+        self.objName = ko.observable("");
+        self.objNote = ko.observable("");
+        self.objMessage = ko.observable("");
+        self.objMessageBad = ko.observable(false);
+        self.objTrusted = ko.observable(false);
+        self.objTrustReason = ko.observable("");
+        self.objForgetPending = ko.observable("");
+        function objSay(text, bad) { self.objMessage(text); self.objMessageBad(!!bad); }
+        function objFail(response) { objSay(errorText(response), true); }
+        function objRows(list) {
+            self.objLibrary((list || []).map(function (o) {
+                var bits = [];
+                if (o.diameter) bits.push(o.diameter.toFixed(1) + " mm");
+                if (o.body_length) bits.push(o.body_length + " mm long");
+                if (o.profile) bits.push("shaped");
+                if (o.saved) bits.push("saved " + new Date(o.saved * 1000).toLocaleDateString());
+                return {name: o.name, detail: bits.join(", ") + (o.note ? ". " + o.note : "")};
+            }));
+        }
+        self.objRefresh = function () { command("rotary_library", {}).done(function (out) { objRows(out.library); }); };
+        self.objSave = function () {
+            command("rotary_save", {name: self.objName(), note: self.objNote()}).done(function (out) {
+                objRows(out.library); objSay("Saved as \"" + out.name + "\"."); self.objName(""); self.objNote("");
+            }).fail(objFail);
+        };
+        self.objLoad = function (name, same) {
+            command("rotary_load", {name: name, same_clamping: !!same}).done(function (out) {
+                objSay("\"" + name + "\" is the measurement now" + (out.complete ? "." :
+                       ", marked stale: check it on this clamping before burning (the buttons above)."));
+                self.refresh();
+            }).fail(objFail);
+        };
+        self.objForget = function (name) {
+            twice(self.objForgetPending, name, function () {
+                command("rotary_forget", {name: name}).done(function (out) { objRows(out.library); }).fail(objFail);
+            });
+        };
+        self.objExport = function () {
+            command("rotary_export", {}).done(function (out) { saveJson(out.filename, out.record); }).fail(objFail);
+        };
+        self.objImportFile = function (vm, event) {
+            var file = (event.target.files || [])[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+                var record;
+                try { record = JSON.parse(reader.result); }
+                catch (e) { objSay(file.name + " is not a record (" + e.message + ").", true); return; }
+                command("rotary_import", {record: record, trusted: !!self.objTrusted(), note: "from the file " + file.name})
+                    .done(function (out) {
+                        objSay("Brought in: " + out.summary.diameter.toFixed(2) + " mm, body Y" + out.summary.body_from_y +
+                               " to Y" + out.summary.body_to_y + (out.complete ? "." : ". Marked stale: check it on this " +
+                               "clamping before burning."));
+                        self.refresh();
+                    }).fail(objFail);
+            };
+            reader.readAsText(file);
+            event.target.value = "";
+        };
+        self.objTrust = function () {
+            command("rotary_trust", {reason: self.objTrustReason()}).done(function () {
+                objSay("The measurement is in force again."); self.objTrustReason(""); self.refresh();
+            }).fail(objFail);
+        };
+
         // -- state from the server ------------------------------------------------------
 
         self.refresh = function () {
@@ -827,6 +1146,8 @@ $(function () {
                     self.meshState(data.mesh || {});
                     self.detected(data.detected || null);
                     self.bridge(data.bridge || {});
+                    self.job(data.job || null);
+                    jobFetched = Date.now();
                     var before = (self.closeupInfo().last || {}).time;
                     self.closeupInfo(data.closeup || {});
                     self.purifierInfo(data.purifier || {});
@@ -885,7 +1206,9 @@ $(function () {
             var parts = [d.toolhead || "toolhead unknown"];
             if (d.laser) parts.push(d.module ? "the " + d.module : "a laser M1006 cannot name: pick it below");
             parts.push(d.rotary ? (d.rotary_unusable ? "rotary attached but unusable" : "rotary on") : "no rotary");
-            if (d.security) {
+            if (d.problem) {
+                parts.push(d.problem);
+            } else if (d.security) {
                 parts.push(d.security.state === 0 ? "laser on the head (safety 0)"
                     : "laser will not fire (safety 0x" + d.security.state.toString(16) + ", roll " + d.security.roll + ")");
             }
@@ -1354,7 +1677,7 @@ $(function () {
         };
         self.uiFixLabel = function (fix) {
             return {detect: "Detect", ready_for_laser: "Set up for the laser", map_bed: "Back to the bed map",
-                    "tab:rotary": "Open Rotary"}[fix] || "";
+                    "tab:rotary": "Open Rotary", "tab:job": "Open Job"}[fix] || "";
         };
         self.uiFix = function (fix) {
             if (fix === "detect") self.detect();
@@ -1362,13 +1685,13 @@ $(function () {
             else if (fix === "map_bed") self.mapBed();
             else if (fix && fix.indexOf("tab:") === 0) self.uiSelect(fix.slice(4));
         };
-        // X homes ~12 mm differently with the probe on: rotary measuring needs a home made with the 10W seated
+        // X homes ~12 mm differently with the probe on: a measurement holds for the home it was made in
         self.uiHomedHead = ko.observable(null);
         self.uiHomedHeadText = ko.pureComputed(function () {
             var h = self.uiHomedHead();
             if (h === "laser") return "X was homed with the 10W seated: swap to the probe now without homing, measure, then swap back.";
-            if (h === "probe") return "X was last homed with the probe on, so measuring is refused: fit the 10W, home, then swap to the probe without homing.";
-            return "Before measuring: home with the 10W seated, then swap to the probe without homing (X homes about 12 mm differently with the probe on).";
+            if (h === "probe") return "X was homed with the probe on: measure, then swap to the laser without homing. Homing X again makes the measurement stale until the housing check clears it.";
+            return "Home once, then measure and burn without homing in between (X homes about 12 mm differently with the probe on).";
         });
         self.uiAutoMode = ko.observable({});
         self.uiAutoNote = ko.pureComputed(function () {
@@ -1385,6 +1708,7 @@ $(function () {
         };
         var UI_TABS = {
             burn: {label: "Burn", icon: "fas fa-fire"},
+            job: {label: "Job", icon: "fas fa-layer-group"},
             camera: {label: "Camera", icon: "fas fa-camera"},
             surface: {label: "Surface", icon: "fas fa-mountain"},
             rotary: {label: "Rotary", icon: "fas fa-sync-alt"},
@@ -1393,7 +1717,8 @@ $(function () {
         };
         self.uiTabs = ko.pureComputed(function () {
             if (!self.isLaser()) return [];
-            var ids = self.rotaryOn() ? ["burn", "rotary", "setup"] : ["burn", "camera", "surface", "probe", "setup"];
+            var ids = self.rotaryOn() ? ["burn", "job", "rotary", "setup"] : ["burn", "job", "camera", "surface", "probe", "setup"];
+            if (!(self.bridge() || {}).enabled) ids = ids.filter(function (id) { return id !== "job"; });
             if (!self.uiHasCamera()) ids = ids.filter(function (id) { return id !== "camera"; });
             return ids.map(function (id) { return {id: id, label: UI_TABS[id].label, icon: UI_TABS[id].icon}; });
         });
@@ -1403,6 +1728,7 @@ $(function () {
         });
         self.uiShow = function (id) { return self.uiActive() === id; };
         self.uiSelect = function (id) {
+            if (id === "rotary") self.objRefresh();
             self.uiTab(id);
             try { window.localStorage.setItem(UI_TAB_KEY, id); } catch (e) { /* private window */ }
         };
@@ -1434,9 +1760,9 @@ $(function () {
             }
             var d = self.detected();
             var head = !d ? {value: "Reading", level: "off"} :
-                (d.laser ? (d.security && d.security.state !== 0 ?
-                    {value: (d.module || "Laser") + ", will not fire", level: "warn",
-                     title: "Safety 0x" + d.security.state.toString(16) + ": the laser is not seated on the head"} :
+                (d.laser ? (d.problem || (d.security && d.security.state !== 0) ?
+                    {value: (d.module || "Laser") + (d.on_head === false ? ", NOT on the head" : ", will not fire"), level: "warn",
+                     title: d.problem || ("Safety 0x" + d.security.state.toString(16) + ": the laser is not seated on the head")} :
                     {value: d.module || d.toolhead || "Laser", level: "ok", title: d.toolhead})
                  : {value: d.toolhead || "3D print head", level: "info"});
             chips.push($.extend({label: "Head", icon: "fas fa-microchip"}, head));
@@ -1448,6 +1774,16 @@ $(function () {
             chips.push($.extend({label: "Laser", icon: "fas fa-bolt"}, laser));
             chips.push({label: "LightBurn", icon: "fas fa-link", value: b.client ? "Connected" : "Not connected",
                         level: b.client ? "ok" : "off", title: b.client ? "From " + b.client : "No LightBurn connection"});
+            var jst = self.jobState(), jr = self.jobReport();
+            if (jst !== "empty") {
+                chips.push({label: "Job", icon: "fas fa-layer-group",
+                            value: (jr.done || 0) + "/" + (jr.total || 0) + " " +
+                                   ({running: "burning", waiting: "waiting", held: "held", ready: "ready",
+                                     needs_you: "needs you", finished: "finished"}[jst] || jst),
+                            level: {running: "info", waiting: "info", held: "warn", ready: "off", needs_you: "bad",
+                                    finished: "ok"}[jst] || "off",
+                            title: (self.job() || {}).reason || "The job queue (Job tab)"});
+            }
             var door = self.doorInfo();
             chips.push({label: "Door", icon: "fas fa-door-closed",
                         value: !door ? "Unknown" : (door.state === "open" ? "Open" : "Closed"),
@@ -1489,6 +1825,7 @@ $(function () {
             if (!b.mode) return "Pick a mode first.";
             if (self.doorOpen()) return "The enclosure door is open.";
             if (d.laser === false) return "No laser is fitted.";
+            if (d.problem) return d.problem.charAt(0).toUpperCase() + d.problem.slice(1) + ".";
             if (d.security && d.security.state !== 0) return "The laser is not seated on the head (safety 0x" + d.security.state.toString(16) + ").";
             if (self.running()) return "A job is running.";
             return "";
@@ -1629,7 +1966,7 @@ $(function () {
                 self.detected(data.detected);
                 return;
             }
-            if (data.type === "burns") {                       // Recent burns changed
+            if (data.type === "burns" || data.type === "job") {    // Recent burns or the job queue changed
                 self.refresh();
                 return;
             }
@@ -1689,6 +2026,12 @@ $(function () {
             self.placePanel();
             controlTabActive = !!document.querySelector("#control.active");
             window.setInterval(poll, 3000);
+            // the job queue: countdowns run every second; a busy queue is read again every 5 s
+            window.setInterval(function () {
+                if (document.hidden || !self.job() || self.jobState() === "empty") return;
+                self.jobTick(self.jobTick() + 1);
+                if (self.jobBusy() && Date.now() - jobFetched > 5000) self.refresh();
+            }, 1000);
         };
     }
 

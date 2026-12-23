@@ -48,6 +48,8 @@ DEFAULTS = dict(
     ref_x=164.8,                 # housing centre X (head position)
     ref_y=322.5,
     ref_half=5.5,                # touch this far either side of ref_x, off the seam dip
+    ref_search=24.0,             # nothing under the pin at ref_x: look this far either side for the housing
+    ref_search_step=4.0,         # in steps of this (a probe-on home has put X ~9-12 mm off, 2026-11-22/24)
     ref_radius=30.65,            # housing top radius (profile fit, A350 rotary, 2026-11-18)
     ref_recentre=0.5,            # a touch pair this far off the housing centre moves over and repeats
     ref_recentre_max=3,          # moves allowed before the housing is called not found
@@ -338,8 +340,8 @@ class Rotary(object):
             return round(cross - math.floor(max(0.0, cross - found - p["clearance"]) / coarse) * coarse, 3)
         floor = p["ref_expected"] - p["ref_window"]
         half, radius = p["ref_half"], p["ref_radius"]
-        centre, moves = p["ref_x"], 0
-        touches, kept, shifts = [], [], []
+        centre, moves, searches = p["ref_x"], 0, 0
+        touches, kept, shifts, searched = [], [], [], []
         leave = arrival
         self.pr.lift_to(cross)
         # A fresh Y frame: the housing top slopes along Y near its edge (2026-11-19).
@@ -356,11 +358,36 @@ class Rotary(object):
                     travel = low_above(max([z for _, z in touches] + [p["ref_expected"]])) if touches else cross
                     res = self.pr.probe_at(x, p["ref_y"], travel, floor, head=True, drop=True)
                     if res is None:
-                        raise RotaryError("reference: nothing under the pin at X%.1f Y%.1f above Z%.2f: "
-                                          "is the rotary fitted?" % (x, p["ref_y"], floor))
+                        # a touch that did find the housing: it lies that way (only its edge was under it)
+                        if searches >= 8:
+                            raise RotaryError("reference: the housing centre would not settle (nothing under "
+                                              "the pin at X%.1f)" % x)
+                        hit = [tx for tx, _ in touches + searched if abs(tx - x) > 1e-6]
+                        if hit:
+                            # past the touch that hit, away from the miss: the next pair straddles the housing
+                            hx = hit[-1]
+                            found = hx + (half if hx > x else -half)
+                        else:
+                            got = self._search_housing(x, travel, floor)
+                            if got is not None:
+                                searched.append(got)
+                            found = None if got is None else got[0]
+                        if found is None:
+                            raise RotaryError("reference: nothing under the pin at X%.1f Y%.1f above Z%.2f, nor "
+                                              "within %.0f mm either side: is the rotary fitted?"
+                                              % (x, p["ref_y"], floor, p["ref_search"]))
+                        # the housing is under found: centre there and start the pair again
+                        searches += 1
+                        centre = round(found, 3)
+                        self.tell("Reference: the housing is at X%.1f, not under X%.1f; touching again either "
+                                  "side of it" % (found, x))
+                        pair = None
+                        break
                     touches.append((round(x, 3), res["z"]))
                     pair.append(res["z"])
                     self.tell("Reference X%.1f Y%.1f: Z%.3f" % (x, p["ref_y"], res["z"]))
+                if pair is None:
+                    continue
                 shift = (pair[1] - pair[0]) * radius / (2.0 * half)
                 if abs(shift) > p["ref_recentre"]:
                     moves += 1
@@ -389,6 +416,23 @@ class Rotary(object):
         self.tell("Reference: housing Z%.3f (spread %.3f mm), centre X%.2f" % (z, spread, centre_x))
         return dict(z=round(z, 4), y=p["ref_y"], touches=kept, all_touches=touches, spread=round(spread, 3),
                     centre_x=centre_x)
+
+    def _search_housing(self, x0, travel, floor):
+        """Touch at x0 +- step, +- 2 step, ... up to ref_search: (x, z) of the first with the housing under the pin."""
+        p = self.p
+        step, reach = float(p["ref_search_step"]), float(p["ref_search"])
+        k = 1
+        while k * step <= reach + 1e-9:
+            for sign in (1, -1):
+                x = round(x0 + sign * k * step, 3)
+                self.check()
+                res = self.pr.probe_at(x, p["ref_y"], travel, floor, head=True, drop=True)
+                self.tell("Reference: looking for the housing at X%.1f: %s"
+                          % (x, "found Z%.3f" % res["z"] if res else "nothing"))
+                if res is not None:
+                    return x, res["z"]
+            k += 1
+        return None
 
     def _leave_height(self, cross, arrival, housing_z):
         """Where the head crosses the object after the housing. With max_diameter and the

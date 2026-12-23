@@ -1106,3 +1106,31 @@ def test_the_bend_limit_is_half_a_millimetre_not_less(module, tmp_path):
     p._dot_read = kinked(0.8)                            # 0.64 mm
     with pytest.raises(ValueError, match="bends by"):
         p._api_dot_calibrate(dict(x=100.0, y=115.0, clear=True))
+
+
+def test_the_red_dot_reads_a_rotary_object_at_chosen_points_along_it(module, tmp_path):
+    """A profile (shoulder, neck, thread) needs readings where the shape changes, not evenly spaced."""
+    p = _dot_map_plugin(module, tmp_path)
+    p._log_line = lambda text: None
+    p._rotary = dict(complete=True, axis=dict(y0=122.5, x0=167.7, z0=102.4, dx_dy=0.0, dz_dy=0.0),
+                     summary=dict(diameter=78.0, body_from_y=15.0, body_to_y=215.0), params=dict(diameter=78.0), runout=[])
+    p._b_frame = dict(shift=0.0)
+    p._closeup_setup = lambda need_model=True, own_lock=False, allow_rotary=False: (
+        dict(flat_bed_z=13.6, headcam_url="http://screen"), object(),
+        dict(o=(4.0, -2.5), limits=((0, 0), (330, 350)), current=(200.0, 100.0, 290.0),
+             rotary=allow_rotary, module=dict(dx=2.0, dy=-2.5, focus_offset=8.6)))
+
+    class Bridge(object):
+        def run(self, lines, timeout):
+            return ["X:200.00 Y:100.00 Z:290.00 B:0.00 Count X:1 Y:1 Z:1"]
+    p._bridge = Bridge()
+    seen = []
+
+    def read(config, ctx, model, dm, target, z, h):
+        seen.append(round(target[1], 1))
+        return dict(h=h, head=[target[0], target[1], z])
+    p._dot_read = read
+    out = p._api_dot_rotary_check(dict(ys=[150, 175, 190.5, 205]))
+    assert [pt["y"] for pt in out["points"]] == [150.0, 175.0, 190.5, 205.0]
+    with pytest.raises(ValueError, match="outside the measured body"):
+        p._api_dot_rotary_check(dict(ys=[220]))

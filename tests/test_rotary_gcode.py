@@ -436,6 +436,140 @@ def test_a_short_burn_straight_after_a_travel_is_still_skipped():
     assert not [l for l in out if l.startswith("G1") and re.search(r" S[1-9]", l)]
 
 
+def test_short_burn_length_counts_the_shoulder_slope():
+    """On a 45 degree shoulder a 0.12 mm dot along the crest moves only 0.085 mm in Y: its length is
+    measured along the crest, so even straight after a travel it is long enough to keep."""
+    prof = [[20, 39.0], [200, 39.0], [220, 19.0], [260, 19.0]]
+    s = _profiled(prof)
+    u0 = s.arc_at(210.0) - s.arc_at(20.0)
+    lines = ["G90", "M3", "G0X%.3fA0" % u0, "G1X%.3fS255F1000" % (u0 + 0.12), "G0X%.3fA0" % (u0 + 5), "M5"]
+    out, _ = rg.translate(lines, s, y_origin=20.0, diameter=78.0)
+    assert len([l for l in out if l.startswith("G1") and re.search(r" S[1-9]", l)]) == 1
+
+
+def _profiled(profile, diameter=78.0):
+    res = dict(axis=dict(y0=100.0, x0=150.0, z0=100.0, dx_dy=0.0, dz_dy=0.0),
+               summary=dict(diameter=diameter, body_from_y=20.0, body_to_y=260.0),
+               params=dict(diameter=diameter), runout=[], profile=profile)
+    return rg.Surface(res, 70.0)
+
+
+def test_without_a_profile_the_surface_is_the_cylinder():
+    s = _profiled(None)
+    assert s.profile is None and s.radius(240.0) == pytest.approx(39.0) and s.top(240.0) == pytest.approx(139.0)
+
+
+def test_a_profile_sets_the_crest_height_and_the_along_axis_is_surface_length():
+    # body r 39 to Y200, a 45 degree shoulder down to r 19 at Y220, neck r 19 to Y260
+    s = _profiled([[20, 39.0], [200, 39.0], [220, 19.0], [260, 19.0]])
+    assert s.top(100.0) == pytest.approx(139.0)
+    assert s.top(210.0) == pytest.approx(129.0)
+    assert s.top(240.0) == pytest.approx(119.0)
+    shoulder = math.hypot(20.0, 20.0)
+    assert s.arc_at(220.0) == pytest.approx(180.0 + shoulder)
+    assert s.y_at_arc(180.0 + shoulder / 2) == pytest.approx(210.0)
+    assert s.y_at_arc(s.arc_at(237.3)) == pytest.approx(237.3)
+
+
+def test_a_burn_on_the_neck_is_timed_on_the_true_surface():
+    """LightBurn times a rotation on its one diameter (78); on a 38 mm neck the surface is half as
+    long, so at LightBurn's time it would get twice the dose. The bridge times it on the true surface."""
+    prof = [[20, 39.0], [200, 39.0], [220, 19.0], [260, 19.0]]
+    s = _profiled(prof)
+    em = rg.RotaryEmitter(s, y_origin=20.0, diameter=78.0, max_b_feed=1e9)
+    neck_u = s.arc_at(240.0) - s.arc_at(20.0)
+    em.emit(dict(g=0, fire=False, u=neck_u, v=0.0, power=0.0, minutes=None))
+    deg = 90.0
+    lb_len = deg * math.pi * 78.0 / 360.0
+    out = em.emit(dict(g=1, fire=True, u=neck_u, v=deg, power=100.0, minutes=lb_len / 1000.0))
+    g1 = [l for l in out if l.startswith("G1")]
+    total_min = 0.0
+    for l in g1:
+        f = float(l.split("F")[-1])
+        total_min += (deg / len(g1)) / f                # pure rotation: firmware length = B degrees
+    true_len = math.radians(deg) * 19.0
+    assert total_min == pytest.approx(true_len / 1000.0, rel=0.02)   # true surface at 1000 mm/min
+    ys = sorted({round(float(l.split("Y")[1].split()[0]), 2) for l in g1})
+    assert ys and abs(ys[0] - 240.0 - em.by) < 0.05
+
+
+def test_a_travel_over_the_shoulder_is_split_so_z_follows_it():
+    s = _profiled([[20, 39.0], [200, 39.0], [220, 19.0], [260, 19.0]])
+    em = rg.RotaryEmitter(s, y_origin=20.0, diameter=78.0)
+    em.emit(dict(g=0, fire=False, u=150.0, v=0.0, power=0.0, minutes=None))
+    out = em.emit(dict(g=0, fire=False, u=s.arc_at(250.0) - s.arc_at(20.0), v=0.0, power=0.0, minutes=None))
+    zs = [float(l.split("Z")[1].split()[0]) for l in out if l.startswith("G0 X")]
+    assert len(zs) > 20 and max(abs(a - b) for a, b in zip(zs[:-1], zs[1:])) < 1.5
+
+
+# -- module underside clearance (Chris, 2026-12-20: the 40W hangs low at focus) --------------------
+
+NECK = [[20, 39.0], [200, 39.0], [220, 19.0], [260, 19.0]]     # body r39, shoulder, neck r19 (20 mm step)
+
+
+def _env(gap, reach=rg.MODULE_REACH, name="test"):
+    return dict(name=name, gap=gap, reach=reach)
+
+
+def test_an_unmeasured_module_is_refused_for_rotary():
+    with pytest.raises(rg.TranslateError, match="40W.*underside"):
+        rg.module_envelope("40W")
+    with pytest.raises(rg.TranslateError):
+        rg.module_envelope(None)
+    assert rg.module_envelope("10W")["gap"] == pytest.approx(10.0)
+
+
+def test_a_plain_cylinder_is_clear_for_a_low_module():
+    s = _profiled(None)
+    c = rg.Clearance(s, _env(2.0))
+    assert c.ranges() == [(s.y_lo, pytest.approx(s.y_hi, abs=0.5))]
+    assert c.describe(20.0) == ""
+
+
+def test_a_neck_next_to_a_shoulder_is_out_of_reach_for_a_low_module_only():
+    s = _profiled(NECK)
+    tall = rg.Clearance(s, _env(25.0))                  # body high above focus: clears the 20 mm step
+    low = rg.Clearance(s, _env(3.0))
+    assert tall.ok(240.0) and tall.describe(20.0) == ""
+    assert not low.ok(240.0) and not low.ok(215.0)       # the body Y200 is within 37 mm, 20 mm higher
+    assert low.ok(100.0)                                 # the flat body is fine
+    assert not low.ok(250.0)                             # the shoulder at Y213 is r26 there, 7 mm up
+    assert low.ok(258.0)                                 # 37 mm back is the neck: level
+    note = low.describe(20.0)
+    assert "clears only" in note and "Y20.0 to Y" in note
+
+
+def test_the_emitter_refuses_a_burn_the_module_body_would_hit():
+    s = _profiled(NECK)
+    neck_u = s.arc_at(240.0) - s.arc_at(20.0)
+    lines = ["G90", "M3", "G0X%.3fA0" % neck_u, "G1X%.3fS255F1000" % (neck_u + 2), "M5"]
+    rg.translate(lines, s, y_origin=20.0, diameter=78.0, envelope=_env(25.0))      # high module: fine
+    with pytest.raises(rg.TranslateError, match="would hit the object.*clears Y20"):
+        rg.translate(lines, s, y_origin=20.0, diameter=78.0, envelope=_env(3.0))
+
+
+def test_a_travel_at_focus_over_the_step_is_refused_too():
+    s = _profiled(NECK)
+    em = rg.RotaryEmitter(s, y_origin=20.0, diameter=78.0, envelope=_env(3.0))
+    em.emit(dict(g=0, fire=False, u=50.0, v=0.0, power=0.0, minutes=None))
+    with pytest.raises(rg.TranslateError, match="a move at focus height"):
+        em.emit(dict(g=0, fire=False, u=s.arc_at(245.0) - s.arc_at(20.0), v=0.0, power=0.0, minutes=None))
+
+
+def test_runout_counts_towards_the_step():
+    res = result(e=2.0)                                  # 2 mm runout, taper -0.005: a flat-ish flask
+    s = rg.Surface(res, 1.5)
+    assert rg.Clearance(s, _env(10.0)).describe(50.0) == ""
+    c = rg.Clearance(s, _env(1.05))                      # 0.05 mm of room after the 1 mm margin
+    assert not all(c.ok(y) for y in range(45, 220, 5))
+
+
+def test_a_focus_above_the_machine_is_refused():
+    s = rg.Surface(result(), focus_offset=200.0)      # top ~Z142 + 200: beyond Z330
+    with pytest.raises(rg.TranslateError, match="above the machine"):
+        rg.RotaryEmitter(s, y_origin=50.0)
+
+
 @pytest.mark.parametrize("bad", ["G1 X6e1 S200", "G1 X10 Y S200", "G1 X1.2.3", "G1.9 X10", "G1 X10 #3", "M3.5"])
 def test_a_line_it_can_only_half_read_is_refused(bad):
     r = rg.Reader(axes=("X", "Y"))

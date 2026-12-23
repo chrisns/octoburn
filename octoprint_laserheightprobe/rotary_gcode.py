@@ -62,6 +62,7 @@ GUARD = "M112 ; RAW LIGHTBURN ROTARY FILE"
 # to go to -X on the top surface for a right-handed (unmirrored) result: B = -A.
 Y_SIGN = 1
 B_SIGN = -1
+PROFILE_SEG = 1.0                # mm of surface: with a profile, moves are split this short so Z follows it
 MIN_BURN_SEG = 0.1               # mm of surface: burn moves shorter than this are skipped (merged)...
 STRAIGHT_ON = 0.995              # ...unless they carry straight on from the G1 before (cos of the turn):
                                  # a raster dot, not an offset fill's turning speck
@@ -96,6 +97,137 @@ class TranslateError(ValueError):
     pass
 
 
+# -- module underside clearance (rotary) -------------------------------------------------------
+# Each laser module's body round its beam: how high its lowest point sits above the focal point
+# when the beam is focused ("gap"), and how far the body reaches from the beam (-X, -Y, +X, +Y).
+# The rotary emitter puts focus on the crest under the beam and follows the object's profile in
+# Z, so on a shaped object (a shoulder, a neck, a taper) the body beside the beam can come down
+# onto a part of the object that stands higher than the burn point. Chris, 2026-12-20: the 40W
+# hangs far lower at focus than the 10W or the 2W IR, so it cannot follow a step that the
+# others can.
+# gap None: not measured, and a rotary job with that module is refused until it is.
+MODULE_ENVELOPE = {
+    "10W": dict(gap=10.0, reach=MODULE_REACH),     # hood 10 mm above focus (FOCAL_10W); outline from its CAD
+    "2W IR": dict(gap=3.0, reach=MODULE_REACH),    # body ~3 mm above focus (seen at fit); outline assumed the 10W's
+    "20W": dict(gap=None, reach=None),
+    "40W": dict(gap=None, reach=None),
+}
+UNDERSIDE_MARGIN = 1.0      # mm the underside must stay above the highest part of the object under it
+CLEARANCE_STEP = 0.5        # mm of Y between the table's points
+
+
+def module_envelope(name, bodies=None, gap_10w=None):
+    """The module's envelope dict(name, gap, reach), or TranslateError when it is not known.
+    bodies: the module_bodies setting, {name: dict(gap, reach)}, which goes before the table here.
+    gap_10w: the module_gap setting (something hangs under the 10W's hood): it can only lower the gap."""
+    name = str(name or "").strip()
+    env = (bodies or {}).get(name) or MODULE_ENVELOPE.get(name)
+    if env and name == "10W" and gap_10w is not None:
+        env = dict(env, gap=min(float(env["gap"]), float(gap_10w)))
+    if env is None or env.get("gap") is None or env.get("reach") is None:
+        raise TranslateError(
+            "the %s's underside height above focus and its outline round the beam are not known, so "
+            "a rotary job cannot check that the module clears the object beside the burn. Measure them "
+            "(focus the module on a flat surface, measure from that surface up to the lowest point of "
+            "the module, and the body's reach from the beam each way) and add them to Module bodies in the "
+            "settings" % (name or "laser module"))
+    return dict(name=name, gap=float(env["gap"]), reach=tuple(float(v) for v in env["reach"]))
+
+
+class Clearance(object):
+    """Where on a measured rotary object a module can burn at focus without its body touching it.
+
+    excess(y) is how much higher the object stands anywhere under the module's Y reach than it does
+    under the beam at y (the worst over the turn, so runout counts). The module clears when
+    excess <= gap - UNDERSIDE_MARGIN. Across X the object falls away from the crest, so the crest
+    line is the highest thing under the body. Beyond the measured ends the surface carries on as the
+    model does (the last profile radius, or the cylinder): the chuck's jaws are not modelled."""
+
+    def __init__(self, surface, envelope, margin=UNDERSIDE_MARGIN, step=CLEARANCE_STEP):
+        self.s, self.env = surface, envelope
+        self.gap, self.margin, self.step = envelope["gap"], float(margin), float(step)
+        _rx0, ry0, _rx1, ry1 = envelope["reach"]
+        self.ry0, self.ry1 = ry0, ry1
+        self.allow = self.gap - self.margin
+        self.y0 = surface.y_lo - 5.0
+        n = int(math.ceil((surface.y_hi + 5.0 - self.y0) / self.step)) + 1
+        lo_k = int(math.ceil(ry0 / self.step))
+        hi_k = int(math.ceil(ry1 / self.step))
+        ys = [self.y0 + (i - lo_k) * self.step for i in range(n + lo_k + hi_k)]
+        bins = range(0, 360, 15) if surface.runout else [0]
+        excess = [-float("inf")] * n
+        for b in bins:
+            tops = [surface.top(y, b) for y in ys]
+            for i in range(n):
+                here = tops[i + lo_k]
+                worst = max(tops[i:i + lo_k + hi_k + 1])
+                if worst - here > excess[i]:
+                    excess[i] = worst - here
+        self.excess_table = excess
+
+    def excess(self, y):
+        if y <= self.y0:
+            return self.excess_table[0]
+        i = int((y - self.y0) / self.step)
+        if i >= len(self.excess_table) - 1:
+            return self.excess_table[-1]
+        return max(self.excess_table[i], self.excess_table[i + 1])
+
+    def ok(self, y):
+        return self.excess(y) <= self.allow + 1e-9
+
+    def ranges(self, lo=None, hi=None):
+        """The machine Y ranges [(from, to), ...] within lo..hi where the module clears."""
+        lo = self.s.y_lo if lo is None else lo
+        hi = self.s.y_hi if hi is None else hi
+        out, start = [], None
+        y = lo
+        while y <= hi + 1e-9:
+            if self.ok(y):
+                if start is None:
+                    start = y
+                end = y
+            elif start is not None:
+                out.append((start, end))
+                start = None
+            y += self.step
+        if start is not None:
+            out.append((start, end))
+        return out
+
+    def lightburn_x(self, y, y_origin, y_sign=Y_SIGN):
+        """Machine Y -> LightBurn X (surface length along the crest when there is a profile)."""
+        if self.s.profile:
+            return y_sign * (self.s.arc_at(y) - self.s.arc_at(y_origin))
+        return y_sign * (y - y_origin)
+
+    def describe(self, y_origin, y_sign=Y_SIGN):
+        """'' when the module clears the whole measured body, else where it does."""
+        spans = self.ranges()
+        if len(spans) == 1 and spans[0][0] <= self.s.y_lo + self.step and spans[0][1] >= self.s.y_hi - self.step:
+            return ""
+        if not spans:
+            return "the %s's body clears none of the measured body at focus" % self.env["name"]
+        lb = []
+        for a, b in spans:
+            u = sorted((self.lightburn_x(a, y_origin, y_sign), self.lightburn_x(b, y_origin, y_sign)))
+            lb.append("X%.1f to X%.1f" % tuple(u))
+        return "the %s's body clears only %s (LightBurn %s)" % (
+            self.env["name"], ", ".join("Y%.1f to Y%.1f" % r for r in spans), ", ".join(lb))
+
+    def check(self, y, what="a move"):
+        if self.ok(y):
+            return
+        spans = self.ranges()
+        where = ", ".join("Y%.1f to Y%.1f" % r for r in spans) if spans else "nowhere on this object"
+        raise TranslateError(
+            "the %s would hit the object: %s at machine Y%.2f puts the beam on a part %.1f mm lower than "
+            "the object within %.0f mm of it, and the module's underside is only %.1f mm above focus "
+            "(%.1f mm margin). At focus this module clears %s" % (
+                self.env["name"], what, y, self.excess(y), max(self.ry0, self.ry1), self.gap,
+                self.margin, where))
+
+
 def words(line):
     code = line.split(";", 1)[0].strip()
     return [(w.upper(), float(v)) for w, v in _WORD.findall(code)]
@@ -117,6 +249,56 @@ class Surface(object):
         # at B is that plus e (cos(B - phase) - cos(phase)), interpolated in Y between stations.
         self.runout = sorted((r["y"], r.get("e", 0.0), r.get("phase_deg", 0.0))
                              for r in result.get("runout", []) if "e" in r)
+        # Profile: the crest radius along Y for a shaped object (shoulder, neck, thread), as
+        # [[y, r], ...]. Without one the object is the measured cylinder (radius self.r).
+        prof = sorted((float(y), float(r)) for y, r in (result.get("profile") or []))
+        self.profile = prof if len(prof) >= 2 else None
+        self._arc = None
+        if self.profile:
+            # cumulative surface length along the crest (the meridian), for LightBurn's along-axis
+            arc, total = [0.0], 0.0
+            for (y1, r1), (y2, r2) in zip(self.profile[:-1], self.profile[1:]):
+                total += math.hypot(y2 - y1, r2 - r1)
+                arc.append(total)
+            self._arc = arc
+
+    def radius(self, y):
+        """The crest radius at Y: the profile's where there is one, else the measured cylinder's."""
+        if not self.profile:
+            return self.r
+        p = self.profile
+        if y <= p[0][0]:
+            return p[0][1]
+        if y >= p[-1][0]:
+            return p[-1][1]
+        i = max(k for k in range(len(p)) if p[k][0] <= y)
+        (y1, r1), (y2, r2) = p[i], p[min(i + 1, len(p) - 1)]
+        return r1 if y2 == y1 else r1 + (r2 - r1) * (y - y1) / (y2 - y1)
+
+    def arc_at(self, y):
+        """Surface length along the crest from the profile's first point to Y (Y beyond it: straight)."""
+        p, a = self.profile, self._arc
+        if y <= p[0][0]:
+            return y - p[0][0]
+        if y >= p[-1][0]:
+            return a[-1] + (y - p[-1][0])
+        i = max(k for k in range(len(p)) if p[k][0] <= y)
+        (y1, r1), (y2, r2) = p[i], p[i + 1]
+        t = (y - y1) / (y2 - y1)
+        return a[i] + t * (a[i + 1] - a[i])
+
+    def y_at_arc(self, s):
+        """The inverse of arc_at: the Y whose crest distance from the profile's start is s."""
+        p, a = self.profile, self._arc
+        if s <= 0.0:
+            return p[0][0] + s
+        if s >= a[-1]:
+            return p[-1][0] + (s - a[-1])
+        i = max(k for k in range(len(a)) if a[k] <= s)
+        if i >= len(a) - 1:
+            return p[-1][0]
+        t = (s - a[i]) / (a[i + 1] - a[i]) if a[i + 1] > a[i] else 0.0
+        return p[i][0] + t * (p[i + 1][0] - p[i][0])
 
     def axis_x(self, y, b=0.0):
         """X of the object's centre at Y and B: the axis line (probed at B 0) plus the eccentric
@@ -148,7 +330,7 @@ class Surface(object):
         return v1 + t * (v2 - v1)
 
     def top(self, y, b=0.0):
-        return self.z0 + self.dz * (y - self.y0) + self.r + self._runout(y, b)
+        return self.z0 + self.dz * (y - self.y0) + self.radius(y) + self._runout(y, b)
 
     def focus(self, y, b=0.0):
         return self.top(y, b) + self.focus_offset
@@ -156,7 +338,7 @@ class Surface(object):
     def highest_focus(self):
         """The highest focus Z anywhere on the measured body, any B (for travel height)."""
         best = -float("inf")
-        n = 24
+        n = 24 if not self.profile else 96
         for i in range(n + 1):
             y = self.y_lo + (self.y_hi - self.y_lo) * i / float(n)
             for b in range(0, 360, 15):
@@ -193,12 +375,14 @@ class Reader(object):
         self.power, self.laser_on, self.feed, self.g, self.relative = 0.0, False, None, None, False
         self.layer_speed = None
         self.v_last = None                       # last well-conditioned burn speed (mm/min)
+        self.air = False                         # air assist (M8 on, M9 or M2 off), as GRBL coolant
         self.n = 0
 
     def reset(self):
         """A GRBL soft reset: modal state back to defaults, position kept."""
         self.power, self.laser_on, self.feed, self.g, self.relative = 0.0, False, None, None, False
         self.v_last = None
+        self.air = False
 
     def _surface(self, du, dv):
         return math.hypot(du, dv / self.deg_per_mm) if self.rotary else math.hypot(du, dv)
@@ -247,7 +431,11 @@ class Reader(object):
                 self.laser_on = True
             elif code == 5:
                 self.laser_on = False
-            elif code in (2, 8, 9, 106, 107, 2002):
+            elif code == 8:
+                self.air = True                               # air assist on (the 20W and 40W pump)
+            elif code in (2, 9):
+                self.air = False                              # M9, or the end of the program
+            elif code in (106, 107, 2002):
                 pass
             else:
                 raise TranslateError("line %d: M%d is not supported" % (n, code))
@@ -323,9 +511,13 @@ class RotaryEmitter(object):
 
     def __init__(self, surface, y_origin, y_sign=Y_SIGN, b_sign=B_SIGN, diameter=None,
                  travel_z=None, margin=0.5, max_b_feed=MAX_B_FEED, travel_feed=TRAVEL_FEED,
-                 allow_negative_offset=False, seg_max=None, beam_dx=0.0, beam_dy=0.0, b_shift=0.0):
+                 allow_negative_offset=False, seg_max=None, beam_dx=0.0, beam_dy=0.0, b_shift=0.0,
+                 envelope=None):
         check_offset(surface.focus_offset, allow_negative_offset)
         self.s = surface
+        # the module's body beside the beam (module_envelope): every point is checked against the
+        # object's profile. None: no check (only for tests and tools that know there is no step).
+        self.clear = Clearance(surface, envelope) if envelope else None
         # Object angle = firmware B + b_shift. The measurement fixes the object's angles; a power
         # cycle (a head swap) makes the firmware call wherever B was "B0", and the plugin keeps
         # that old reading here. Everything inside works in object angles; only the B written
@@ -339,6 +531,11 @@ class RotaryEmitter(object):
         self.d = float(diameter or 2 * surface.r)
         self.deg_per_mm = 360.0 / (math.pi * self.d)
         self.travel_z = travel_z if travel_z is not None else surface.highest_focus() + 10.0
+        if self.travel_z > Z_MAX:
+            # a module that focuses far above the probe (the 40W: +83 mm) on a big object: the soft
+            # limit (M211 S1) would clamp Z silently and the head would burn out of focus
+            raise TranslateError("the travel height Z%.1f is above the machine's Z%.0f: this object is too "
+                                 "big for this module's focus height" % (self.travel_z, Z_MAX))
         self.margin, self.max_b_feed, self.travel_feed = margin, max_b_feed, travel_feed
         self.prev = None                          # machine dict(y, b, z) of the last move sent
         self.armed = False                        # "M3 S0" sent since the last M5
@@ -353,6 +550,10 @@ class RotaryEmitter(object):
         self.start_z = None
 
     def machine(self, mv):
+        if self.s.profile:
+            # LightBurn's along-axis is surface length on the crest, from y_origin
+            s0 = self.s.arc_at(self.y_origin)
+            return self.s.y_at_arc(s0 + self.y_sign * mv["u"]), self.b_sign * mv["v"]
         return self.y_origin + self.y_sign * mv["u"], self.b_sign * mv["v"]
 
     def shift(self, dx, dy):
@@ -392,6 +593,8 @@ class RotaryEmitter(object):
             # Up first (never down where the head is: it may be over the chuck), across, then
             # down over the body. start_z: where the head is, when the caller knows.
             up = max(self.travel_z, SAFE_HIGH) if self.start_z is None else max(self.start_z, self.travel_z)
+            if self.clear:
+                self.clear.check(y, "the first descent")
             out += ["G0 Z%.3f F1200" % up,
                     "G0 X%.3f Y%.3f B%.3f F%d" % (mx + self.bx, y + self.by, b - self.b_shift, self.travel_feed)]
             if up > self.travel_z + 1e-6:
@@ -403,9 +606,11 @@ class RotaryEmitter(object):
             self.armed = True
         p = self.prev
         n = 1
-        if self.seg_max and mv["g"] == 1:
+        seg = self.seg_max or (PROFILE_SEG if self.s.profile else None)
+        if seg and (mv["g"] == 1 or self.s.profile):
+            # (a profile: travels split too, so Z follows the shoulder between the ends)
             surf_all = math.hypot(y - p["y"], (b - p["b"]) / self.deg_per_mm)
-            n = max(1, int(math.ceil(surf_all / float(self.seg_max) - 1e-9)))
+            n = max(1, int(math.ceil(surf_all / float(seg) - 1e-9)))
         for k in range(1, n + 1):
             t = k / float(n)
             sy, sb = p["y"] + (y - p["y"]) * t, p["b"] + (b - p["b"]) * t
@@ -416,6 +621,8 @@ class RotaryEmitter(object):
     def _one(self, mv, y, b):
         out = []
         p = self.prev
+        if self.clear:
+            self.clear.check(y, "a burn" if mv["fire"] else "a move at focus height")
         mx, mz = self.s.axis_x(y, b), self.s.focus(y, b)
         dlin = math.hypot(y - p["y"], mx - p["x"])
         db, dz = abs(b - p["b"]), abs(mz - p["z"])
@@ -435,10 +642,11 @@ class RotaryEmitter(object):
         else:
             minutes = mv["minutes"]
             f = self.travel_feed if not minutes else fw / minutes
+            along = math.hypot(dlin, dz)                    # along the crest: the shoulder's slope counts
             rnd = db / self.deg_per_mm if self.deg_per_mm else 0.0
-            surf_len = math.hypot(dlin, rnd)
+            surf_len = math.hypot(along, rnd)
             sgn = 1.0 if (y - p["y"]) >= 0 else -1.0
-            here = ((sgn * dlin / surf_len, (b - p["b"]) / self.deg_per_mm / surf_len)
+            here = ((sgn * along / surf_len, (b - p["b"]) / self.deg_per_mm / surf_len)
                     if surf_len > 1e-12 and self.deg_per_mm else None)
             straight = (self.last_dir is not None and here is not None
                         and here[0] * self.last_dir[0] + here[1] * self.last_dir[1] >= STRAIGHT_ON)
@@ -454,6 +662,15 @@ class RotaryEmitter(object):
             if mv["fire"]:
                 if not minutes:
                     raise TranslateError("a burn with no speed")
+                if self.s.profile and surf_len > 1e-9:
+                    # LightBurn timed the move on its one diameter; on a narrower section the true
+                    # surface is shorter, so at LightBurn's time it would crawl and over-burn
+                    # (2.4 times on a neck at 41% of the body). Time it on the true surface instead.
+                    rr = self.s.radius((y + p["y"]) / 2.0)
+                    lb_len = math.hypot(along, db / self.deg_per_mm)
+                    true_len = math.hypot(along, math.radians(db) * rr)
+                    minutes *= true_len / lb_len
+                    f = fw / minutes
                 b_rate = db / minutes
                 power = mv["power"]
                 if b_rate > self.max_b_feed + 1e-6:
@@ -635,7 +852,8 @@ class FlatEmitter(object):
 
 def translate(lines, surface, y_origin, y_sign=Y_SIGN, b_sign=B_SIGN, rotary_letter="A",
               diameter=None, travel_clearance=10.0, margin=0.5, s_max=255.0,
-              allow_negative_offset=False, max_b_feed=MAX_B_FEED, travel_feed=TRAVEL_FEED, b_shift=0.0):
+              allow_negative_offset=False, max_b_feed=MAX_B_FEED, travel_feed=TRAVEL_FEED, b_shift=0.0,
+              envelope=None):
     """A whole LightBurn file -> (Snapmaker lines, report). Refuses (TranslateError) anything it
     does not understand, before writing a line."""
     check_offset(surface.focus_offset, allow_negative_offset)
@@ -658,7 +876,7 @@ def translate(lines, surface, y_origin, y_sign=Y_SIGN, b_sign=B_SIGN, rotary_let
                    for mv in moves) + travel_clearance
     em = RotaryEmitter(surface, y_origin, y_sign, b_sign, diameter=d, travel_z=travel_z,
                        margin=margin, max_b_feed=max_b_feed, travel_feed=travel_feed,
-                       allow_negative_offset=allow_negative_offset, b_shift=b_shift)
+                       allow_negative_offset=allow_negative_offset, b_shift=b_shift, envelope=envelope)
     out = [
         "; Snapmaker rotary job translated from LightBurn by OctoPrint-LaserHeightProbe",
         "; centre at B0: X%.3f at Y%.3f (%+.3f mm per 100 mm Y), top Z%.3f, focus offset %+.3f"

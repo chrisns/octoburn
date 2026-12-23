@@ -368,6 +368,165 @@
     </div>
   </div>
 
+  <!-- ===================================================================== JOB -->
+  <div class="lhp-pane" data-bind="visible: uiShow('job')">
+
+    <div class="lhp-job" data-bind="css: jobBanner().css">
+      <div class="lhp-job-icon"><i data-bind="css: jobBanner().icon"></i></div>
+      <div class="lhp-job-main">
+        <div class="lhp-job-title" data-bind="text: jobBanner().title"></div>
+        <div class="lhp-job-text" data-bind="text: jobBanner().text"></div>
+      </div>
+      <div class="lhp-job-safe" data-bind="css: {'lhp-job-safe-ok': jobSafe, 'lhp-job-safe-no': !jobSafe()}, visible: jobState() !== 'empty'">
+        <i class="fas" data-bind="css: jobSafe() ? 'fa-door-open' : 'fa-radiation'"></i>
+        <span data-bind="text: jobSafeText"></span>
+      </div>
+    </div>
+
+    <div class="alert alert-error lhp-alert" data-bind="visible: jobHang">
+      <i class="fas fa-plug"></i> <strong>Power cut after a hang.</strong> <span data-bind="text: jobHang"></span>
+      Nothing burns from the queue until you say the angle is back.
+      <div class="lhp-actions">
+        <button class="btn btn-danger" data-bind="click: jobHangAck, enable: canProbe, css: {'lhp-arm-pending': jobHangPending}">
+          <i class="fas fa-check"></i> <span data-bind="text: jobHangPending() ? 'Click again: G28 and G92 B are done' : 'The angle is restored'"></span></button>
+      </div>
+    </div>
+
+    <!-- ko if: jobState() !== 'empty' -->
+    <div class="lhp-card">
+      <div class="lhp-job-sum">
+        <strong data-bind="text: jobPercent() + '%'"></strong>
+        <span data-bind="text: jobSummary"></span>
+      </div>
+      <div class="lhp-strips" data-bind="foreach: jobStrip">
+        <div class="lhp-strip">
+          <span class="lhp-strip-name" data-bind="text: name, attr: {title: name}"></span>
+          <span class="lhp-strip-bands" data-bind="foreach: bands"><i data-bind="css: css, attr: {title: title}"></i></span>
+          <span class="lhp-strip-count" data-bind="text: done + '/' + total"></span>
+        </div>
+      </div>
+      <p class="lhp-small lhp-legend">
+        <i class="lhp-band lhp-band-done"></i> done
+        <i class="lhp-band lhp-band-running"></i> burning
+        <i class="lhp-band lhp-band-pending"></i> to burn
+        <i class="lhp-band lhp-band-partial"></i> part burned or interrupted
+        <i class="lhp-band lhp-band-failed"></i> does not match its plan
+      </p>
+      <!-- ko if: jobLast() && (jobLast().ok || jobState() !== 'needs_you') -->
+      <p class="lhp-preview" data-bind="css: {'text-error': !jobLast().ok}">
+        <i data-bind="css: jobLast().icon"></i> Last check: <span data-bind="text: jobLast().text"></span>
+      </p>
+      <!-- /ko -->
+    </div>
+
+    <div class="lhp-card" data-bind="visible: jobShowRun, css: {'lhp-card-danger': jobState() === 'running'}">
+      <h5><i class="fas fa-sliders-h"></i> Run</h5>
+      <div class="lhp-fields" data-bind="visible: !jobBusy()">
+        <label title="Wait until this time, then start. Empty: start now.">Start at
+          <input type="time" class="input-small" data-bind="value: jobStartAt"></label>
+        <label title="No band is started that would end after this time. Empty: run to the end.">Hold at
+          <input type="time" class="input-small" data-bind="value: jobHoldAt"></label>
+        <label class="checkbox lhp-inline" title="Every band runs with the beam off, to watch it trace. Nothing is marked done.">
+          <input type="checkbox" data-bind="checked: jobRehearse"> Rehearse, beam off</label>
+      </div>
+      <div class="lhp-fields" data-bind="visible: jobBusy">
+        <label title="No band is started that would end after this time. Empty: run to the end.">Hold at
+          <input type="time" class="input-small" data-bind="value: jobHoldAt"></label>
+        <button class="btn btn-small" data-bind="click: jobHoldSet, enable: canProbe">Set</button>
+      </div>
+      <div class="lhp-actions">
+        <button class="btn btn-primary" data-bind="click: jobStart, enable: jobCanStart, visible: !jobBusy()">
+          <i class="fas fa-play"></i> <span data-bind="text: jobStartLabel"></span></button>
+        <button class="btn" data-bind="click: jobHold, enable: canProbe, visible: jobBusy"
+                title="The band burning now finishes (five minutes at most), then the laser is switched off and the queue waits">
+          <i class="fas fa-pause"></i> <span data-bind="text: jobState() === 'waiting' ? 'Cancel the start' : 'Hold after this band'"></span></button>
+        <button class="btn btn-danger" data-bind="click: jobStop, enable: canProbe, visible: jobState() === 'running', css: {'lhp-arm-pending': jobStopPending}"
+                title="Beam off at once. The band in progress is left part burned.">
+          <i class="fas fa-stop"></i> <span data-bind="text: jobStopPending() ? 'Click again to stop now' : 'Stop now'"></span></button>
+        <button class="btn" data-bind="click: jobRebind, enable: canProbe, visible: jobNeedsRebind"
+                title="Only if nothing has touched the object since the job began"><i class="fas fa-link"></i> Same object: carry on</button>
+      </div>
+      <p class="lhp-small" data-bind="visible: jobHolds, text: jobHolds"></p>
+      <p class="muted lhp-small" data-bind="visible: !jobBusy()">
+        Each band is armed for its own length and the laser is switched off after it. Before every band: the laser on the head,
+        the door shut, the measurement unchanged, LightBurn idle. After every band: its length and place against the plan.
+      </p>
+      <p class="lhp-msg text-error" data-bind="text: jobMessage, visible: jobMessage"></p>
+    </div>
+
+    <!-- ko if: jobOpen().length -->
+    <div class="lhp-card lhp-card-danger">
+      <h5><i class="fas fa-hand-paper"></i> Bands that need a decision</h5>
+      <div class="lhp-rows" data-bind="foreach: jobOpen">
+        <div class="lhp-row">
+          <div class="lhp-row-main">
+            <strong data-bind="text: id"></strong> <span data-bind="text: state"></span>
+            <div class="muted lhp-small" data-bind="visible: note, text: note"></div>
+          </div>
+          <div class="lhp-row-actions">
+            <button class="btn btn-small" data-bind="click: function () { $parent.jobBand(id, 'accept'); }, enable: $parent.canProbe() && !$parent.jobBusy()"
+                    title="Count it as done: it will not be burned again">Accept</button>
+            <button class="btn btn-small" data-bind="click: function () { $parent.jobBand(id, 'retry'); }, enable: $parent.canProbe() && !$parent.jobBusy(), css: {'lhp-arm-pending': $parent.jobRetryPending() === id}"
+                    title="Burn the whole band again: whatever it did burn gets a second pass"><span data-bind="text: $parent.jobRetryPending() === id ? 'Click again' : 'Burn again'"></span></button>
+            <button class="btn btn-small" data-bind="click: function () { $parent.jobBand(id, 'skip'); }, enable: $parent.canProbe() && !$parent.jobBusy()"
+                    title="Leave it out of this job">Skip</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- /ko -->
+
+    <!-- ko if: jobNotes().length || jobJoins().length || jobState() === 'finished' -->
+    <div class="lhp-card">
+      <h5><i class="fas fa-clipboard-list"></i> Report</h5>
+      <p class="lhp-small" data-bind="visible: jobReport().done, text: jobReportLine"></p>
+      <!-- ko if: jobJoins().length -->
+      <p class="lhp-small"><strong>Where it stopped between sessions</strong> (look there for a faint line):</p>
+      <ul class="lhp-small" data-bind="foreach: jobJoins"><li data-bind="text: $data"></li></ul>
+      <!-- /ko -->
+      <!-- ko if: jobNotes().length -->
+      <p class="lhp-small"><strong>Notes</strong>:</p>
+      <ul class="lhp-small" data-bind="foreach: jobNotes"><li data-bind="text: $data"></li></ul>
+      <!-- /ko -->
+    </div>
+    <!-- /ko -->
+    <!-- /ko -->
+
+    <div class="lhp-card">
+      <h5><i class="fas fa-folder-open"></i> Plans</h5>
+      <!-- ko if: jobPlans().length -->
+      <ul class="lhp-checks" data-bind="foreach: jobPlans">
+        <li><i class="fas fa-file-alt"></i> <strong data-bind="text: name"></strong>
+          <span class="muted" data-bind="text: detail"></span></li>
+      </ul>
+      <!-- /ko -->
+      <div class="lhp-fields">
+        <label class="btn btn-small lhp-file" data-bind="css: {disabled: !canProbe() || jobBusy()}">
+          <i class="fas fa-plus"></i> Add a plan file
+          <input type="file" accept=".json,application/json" multiple data-bind="event: {change: jobLoadFiles}, enable: canProbe() && !jobBusy()">
+        </label>
+        <button class="btn btn-small" data-bind="click: jobDownload, visible: jobState() !== 'empty'"
+                title="Every band and what it really burned, as JSON: for keeping, and for the band builder's --skip-burned"><i class="fas fa-download"></i> Ledger</button>
+        <button class="btn btn-small" data-bind="click: jobClear, enable: canProbe() && !jobBusy(), visible: jobState() !== 'empty', css: {'lhp-arm-pending': jobClearPending}">
+          <i class="fas fa-trash"></i> <span data-bind="text: jobClearPending() ? 'Click again to clear' : 'Clear the queue'"></span></button>
+      </div>
+      <div class="lhp-fields">
+        <label title="Only for a plan that does not say where its files are">Folder on LightBurn's computer
+          <input type="text" class="input-xlarge" placeholder="taken from the plan" data-bind="value: jobFolder"></label>
+      </div>
+      <p class="muted lhp-small">
+        A plan lists LightBurn files with the time and burn length of each (<code>tools/octoburn_wrap_bands.py</code> writes one
+        from a wrap image). LightBurn must be open on its computer<span data-bind="text: jobLightBurn"></span>
+        with this device connected: the files are loaded and started from here.
+      </p>
+    </div>
+
+    <details class="lhp-card lhp-details" data-bind="visible: jobEvents().length">
+      <summary>Activity <span class="muted">what the queue did, newest first</span></summary>
+      <pre class="laserheightprobe-log" data-bind="text: jobEvents().join('\n')"></pre>
+    </details>
+  </div>
+
   <!-- ===================================================================== ROTARY -->
   <div class="lhp-pane" data-bind="visible: uiShow('rotary')">
     <!-- ko if: rotaryOn -->
@@ -404,6 +563,52 @@
           the bottle and the chuck turns between lines. The white spot is the beam. Side camera, double speed.</p>
       </details>
     </div>
+
+    <details class="lhp-card lhp-details">
+      <summary><i class="fas fa-archive"></i> Saved objects <span class="muted">keep a measurement by name, bring one back, move it between machines</span></summary>
+      <!-- ko if: rotaryStale -->
+      <div class="lhp-preview text-warning">
+        <strong>The measurement is stale:</strong> <span data-bind="text: rotaryStale"></span>.
+        <div class="lhp-fields">
+          <label>If nothing has moved, say how you know
+            <input type="text" class="input-xlarge" placeholder="the laser stayed on, nothing touched the object" data-bind="textInput: objTrustReason"></label>
+          <button class="btn btn-small" data-bind="click: objTrust, enable: canProbe() && objTrustReason().length >= 8">Use it as it is</button>
+        </div>
+      </div>
+      <!-- /ko -->
+      <div class="lhp-fields">
+        <label>Save the measurement as <input type="text" class="input-medium" placeholder="Contigo mug" data-bind="textInput: objName"></label>
+        <label>note <input type="text" class="input-medium" placeholder="optional" data-bind="textInput: objNote"></label>
+        <button class="btn btn-small" data-bind="click: objSave, enable: canProbe() && !!rotary() && objName().length > 0"><i class="fas fa-save"></i> Save</button>
+      </div>
+      <div class="lhp-rows" data-bind="foreach: objLibrary">
+        <div class="lhp-row">
+          <div class="lhp-row-main">
+            <strong data-bind="text: name"></strong>
+            <div class="muted lhp-small" data-bind="text: detail"></div>
+          </div>
+          <div class="lhp-row-actions">
+            <button class="btn btn-small" data-bind="click: function () { $parent.objLoad(name, false); }, enable: $parent.canProbe() && !$parent.jobBusy()"
+                    title="A like object clamped afresh: the shape comes back, marked stale until it is checked on this clamping">Like object</button>
+            <button class="btn btn-small" data-bind="click: function () { $parent.objLoad(name, true); }, enable: $parent.canProbe() && !$parent.jobBusy()"
+                    title="Only when the object has not left the chuck since it was measured">Same clamping</button>
+            <button class="btn btn-small" data-bind="click: function () { $parent.objForget(name); }, enable: $parent.canProbe(), css: {'lhp-arm-pending': $parent.objForgetPending() === name}"><span data-bind="text: $parent.objForgetPending() === name ? 'Click again' : 'Forget'"></span></button>
+          </div>
+        </div>
+      </div>
+      <div class="lhp-fields">
+        <button class="btn btn-small" data-bind="click: objExport, enable: !!rotary()"><i class="fas fa-download"></i> Export (JSON)</button>
+        <label class="btn btn-small lhp-file" data-bind="css: {disabled: !canProbe() || jobBusy()}">
+          <i class="fas fa-upload"></i> Import a record
+          <input type="file" accept=".json,application/json" data-bind="event: {change: objImportFile}, enable: canProbe() && !jobBusy()">
+        </label>
+        <label class="checkbox lhp-inline" title="Only for a record built from this clamping's own touches. Otherwise it comes in stale, to be checked here first.">
+          <input type="checkbox" data-bind="checked: objTrusted"> it describes the object as it sits now</label>
+      </div>
+      <p class="muted lhp-small">Every record is checked against the bridge's surface model before it is used, the one it replaces is kept
+        (the last 30, in <code>rotary_backups</code>), and nothing needs a restart.</p>
+      <p class="lhp-msg" data-bind="text: objMessage, visible: objMessage, css: {'text-error': objMessageBad}"></p>
+    </details>
 
     <div class="lhp-card">
       <h5><span class="lhp-step">1</span> Measure with the probe</h5>

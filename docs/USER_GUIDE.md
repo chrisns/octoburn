@@ -186,7 +186,7 @@ and links to the **Rotary** pane.
 ### Measuring an object
 
 The probe measures the object. The 10W burns it. **X homes about 12 mm differently with the probe
-fitted than with the 10W**, and burns happen in the 10W's frame. So the order matters:
+fitted than with the 10W**, so measure and burn after the same home. The simplest order:
 
 1. With the **10W seated**, home (OctoPrint, plain home). The Rotary pane then says
    "X was homed with the 10W seated".
@@ -197,9 +197,8 @@ fitted than with the 10W**, and burns happen in the 10W's frame. So the order ma
    near each end, fits the axis and finds where the body starts and stops. It takes about 20 minutes.
 4. **Verify against the object** is optional and takes about 15 minutes. It makes fresh touches
    round the top and from the sides. On the test tube: 0.13 mm rms, sideways within 0.36 mm.
-5. Swap back to the 10W. Homing with the 10W on is fine.
-
-If X was last homed with the probe on, OctoBurn refuses to measure and says why.
+5. Swap back to the 10W **without homing**. If you do home, the measurement goes stale: fit the probe
+   and press **Has the rotary moved?**, which clears it when the housing is where it was.
 
 ![A stale measurement: OctoBurn says why and what to do](img/ui_rotary_stale.png)
 
@@ -279,7 +278,7 @@ The tab knows which head is fitted and changes with it.
 
   ![The Calibrate pane](img/ui_calibrate.png)
 
-Remember the rotary rule: home with the 10W, then swap to the probe without homing.
+Remember the rotary rule: home once, then measure and burn without homing in between.
 
 ## 8. What keeps you safe
 
@@ -337,9 +336,10 @@ you add `--apply`. `--apply` needs LightBurn closed and backs up `prefs.ini` fir
 
 | What you see | What to do |
 |---|---|
-| Checklist: "The mode cannot be set: the rotary is plugged in but its measurement is stale" | Measure on the Rotary pane (home with the 10W first). |
+| Checklist: "The mode cannot be set: the rotary is plugged in but its measurement is stale" | Press **Has the rotary moved?** on the Rotary pane, or measure again. |
 | LightBurn job refused: diameter mismatch | Run the sync tool with LightBurn closed, or set the rotary diameter and `dia=` by hand. |
-| "X was last homed with the probe on" | Fit the 10W, home, swap to the probe without homing, measure. |
+| "X is not known to be homed" | Home, then measure. |
+| "... underside height above focus ... are not known" | Measure the module and add it to Module bodies in the settings. |
 | "The probe stays in alarm after two resets and a stow" | On the Probe pane press Stow, then Reset alarm, then Test the wiring. Look at the probe's LED and pin. |
 | "The touchscreen did not answer" (photos) | Try again: the touchscreen is sometimes slow. |
 | The burn did not mark | Check the material (blue tape barely marks), the focus line on the Burn pane, and that you armed it. |

@@ -362,6 +362,8 @@ class Bridge(object):
         self.pointer = None                                    # dict(kind, s_max | dx, dy, until)
         self.machine_z = None                                  # where the head is, from M114 at a stop
         self.burn_watch = None                                 # fn(mv, start, context): each burn move (Recent burns)
+        self.rehearse_watch = None                             # the same for a dry run: each move that WOULD burn
+        self.air = False                                       # an M8 went to the printer and no M9 since
 
     # -- context -------------------------------------------------------------
 
@@ -576,6 +578,7 @@ class Bridge(object):
 
     def _gcode_locked(self, line):
         was_on = self.reader.laser_on
+        was_air = self.reader.air
         start = (self.reader.u, self.reader.v)
         mv = self.reader.feed_line(line)
         if was_on and not self.reader.laser_on:
@@ -584,6 +587,8 @@ class Bridge(object):
                 self._enqueue(_DRAINED, None, 0.0, "off")
             self.pointer_lit = False
             self.emitter.laser_off()
+        if self.reader.air != was_air:
+            self._air_locked(self.reader.air)
         pointer = self._pointer_expired_locked()
         armed = self.context.laser_armed()[0]
         if mv is not None:
@@ -619,6 +624,12 @@ class Bridge(object):
         if mv["fire"] and getattr(self.context, "dry_run", False):
             if self.context.mode == "rotary":
                 self.emitter.check_burn(self.emitter.machine(mv)[0])
+            if self.rehearse_watch is not None and mv["power"] > 0:
+                try:
+                    self.rehearse_watch(mv, start, self.context)   # what would have burned, for the job queue's check
+                except Exception:                              # noqa: BLE001 - a watcher never stops a rehearsal
+                    if self.log:
+                        self.log.exception("GRBL bridge: rehearsal watcher")
             mv = dict(mv, fire=False, power=0.0)               # same path and timing, beam off
         if mv["fire"]:
             if self.state() == "Idle" and (self.job is None
@@ -644,6 +655,27 @@ class Bridge(object):
         self._watch_burn(mv, start)
         self.jogging = False
         self._enqueue_move(lines, mv)
+
+    def _air_locked(self, on):
+        """Air assist on (M8) or off (M9), LightBurn's per-layer setting. The firmware runs the
+        pump on the 20W and 40W only (M7-M9.cpp) and ignores it on the others. M8 and M9 wait for
+        the planner, and the PWM stays at the last block's power while it drains (LightBurn sends
+        M9 straight after the last burn, before its M5), so the beam goes off first."""
+        lines = []
+        if self.emitter is not None and self.emitter.armed:
+            lines.append("M5")
+            self.emitter.laser_off()                           # the next burn re-arms with M3 S0
+        lines.append("M8" if on else "M9")
+        if lines[0] == "M5" and self.burning:
+            lines += _DRAINED                                  # this M5 may be the burn's last
+        self._enqueue(lines, None, 0.0, "air")
+
+    def _air_off_now_locked(self):
+        """A stop, a disarm or a disconnect: the pump off behind the M5 (the firmware's own
+        quickstop also stops it)."""
+        if self.air:
+            self.sender.send(["M9"], False)
+            self.air = False
 
     def _head_mismatch(self, need=False):
         """Why this job may not run on the module and mode OctoPrint picked, or None. need: a
@@ -794,6 +826,7 @@ class Bridge(object):
         self.busy_until = 0.0
         self.sender.urgent(["M410"])
         self._m5_now_locked()
+        self._air_off_now_locked()
         if self.reader is not None:
             self.reader.reset()
         if self.emitter is not None:
@@ -808,6 +841,7 @@ class Bridge(object):
         self.job = None
         self.busy_until = 0.0
         self._m5_now_locked()
+        self._air_off_now_locked()
         if self.reader is not None:
             self.reader.reset()
         if self.emitter is not None:
@@ -960,6 +994,8 @@ class Bridge(object):
             if not self.inflight or self.stale(gen):
                 return
             l, lb, sec, kind = self.inflight.popleft()
+            if l in ("M8", "M9"):
+                self.air = l == "M8"                           # once written: a stop drops an M9 still waiting
             now = self.clock()
             self.busy_until = max(now, self.busy_until) + sec
             if lb is not None and self.context is not None:
@@ -1005,8 +1041,9 @@ class RotaryContext(_Context):
     mode = "rotary"
 
     def __init__(self, surface, y_origin, y_sign=1, b_sign=-1, seg_max=5.0, beam_dx=0.0, beam_dy=0.0,
-                 b_shift=0.0, max_b_feed=None, **kw):
+                 b_shift=0.0, max_b_feed=None, envelope=None, **kw):
         _Context.__init__(self, **kw)
+        self.envelope = envelope                             # the module's body (rotary_gcode.module_envelope)
         self.max_b_feed = max_b_feed                         # deg/min ceiling for B (None: the emitter's)
         self.surface, self.y_origin, self.y_sign, self.b_sign = surface, y_origin, y_sign, b_sign
         self.beam_dx, self.beam_dy = float(beam_dx or 0.0), float(beam_dy or 0.0)
@@ -1025,7 +1062,7 @@ class RotaryContext(_Context):
         kw = dict(max_b_feed=self.max_b_feed) if self.max_b_feed else {}
         return RotaryEmitter(self.surface, self.y_origin, self.y_sign, self.b_sign,
                              seg_max=self.seg_max, beam_dx=self.beam_dx, beam_dy=self.beam_dy,
-                             b_shift=self.b_shift, **kw)
+                             b_shift=self.b_shift, envelope=self.envelope, **kw)
 
     def jog_move(self, u0, v0, words, relative, feed):
         u, v = u0, v0

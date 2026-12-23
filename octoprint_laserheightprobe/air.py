@@ -63,6 +63,11 @@ class HomeAssistant(object):
     def switch(self, entity, on):
         self._call("POST", "/api/services/switch/turn_%s" % ("on" if on else "off"), dict(entity_id=entity))
 
+    def notify(self, service, title, message):
+        """Send a notice through one of Home Assistant's notify services ("notify.mobile_app_phone")."""
+        domain, _, name = service.partition(".")
+        self._call("POST", "/api/services/%s/%s" % (domain, name), dict(title=title, message=message))
+
     def state(self, entity):
         """(value, time) of a sensor, or (None, None) when it is unavailable. The time is when it
         last reported (HA's last_reported), so an unchanged reading is still fresh."""

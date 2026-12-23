@@ -786,3 +786,22 @@ def test_a_rotary_job_never_homes_x_itself():
     rig, job = run_moved(base, 0.0)
     assert job.error is None, job.error
     assert "G28" not in rig.machine.sent and not any(c.startswith("G28 X") for c in rig.machine.sent)
+
+
+def test_the_housing_is_found_however_far_off_x_was_homed():
+    """2026-11-24: X homed with the probe on landed far enough off that both housing touches found
+    nothing above the floor, and the check gave up ("is the rotary fitted?"). It now looks either
+    side, finds the housing and centres on it as before."""
+    p = rotary_job.params(dict(REF, ref_offset=OFFSET, ref_slope=-0.005))
+    for off in (-16.0, 14.0):
+        rig, job, said = run_reference(dict(REF, ref_offset=OFFSET, ref_slope=-0.005), housing_x=p["ref_x"] + off)
+        assert job.error is None, (off, job.error)
+        ref = job.result["reference"]
+        assert ref["centre_x"] == pytest.approx(p["ref_x"] + off, abs=0.3)
+        assert ref["spread"] < 0.05
+
+
+def test_the_housing_search_gives_up_past_its_reach():
+    p = rotary_job.params(dict(REF, ref_offset=OFFSET, ref_slope=-0.005))
+    rig, job, said = run_reference(dict(REF, ref_offset=OFFSET, ref_slope=-0.005), housing_x=p["ref_x"] + 70.0)
+    assert job.error and "within 24 mm either side" in job.error
