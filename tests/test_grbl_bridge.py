@@ -750,6 +750,84 @@ def test_a_dry_run_counts_as_a_frame():
     assert bridge.frame()["bounds"] == [10.0, 10.0, 30.0, 40.0]
 
 
+
+def test_a_dry_run_tells_the_rehearsal_watcher_what_would_have_burned_and_the_burn_watcher_nothing():
+    # the same real LightBurn stream, once armed and once as a dry run: the rehearsal watcher sees
+    # in the dry run exactly the moves the burn watcher sees in the burn
+    def run(armed, dry_run):
+        ctx, clock = rotary(armed=armed, dry_run=dry_run)
+        clock, sender, bridge, session, written = rig(ctx)
+        burned, rehearsed = [], []
+        bridge.burn_watch = lambda mv, start, context: burned.append((round(mv["u"], 3), round(mv["v"], 3), mv["power"]))
+        bridge.rehearse_watch = lambda mv, start, context: rehearsed.append((round(mv["u"], 3), round(mv["v"], 3), mv["power"]))
+        feed(session, bridge, clock, capture("rotary-start", "rotary-stop"))
+        return burned, rehearsed, [l for l, c in sender.lines]
+    burned, rehearsed, _ = run(armed=True, dry_run=False)
+    assert burned and rehearsed == []
+    dry_burned, dry_rehearsed, out = run(armed=False, dry_run=True)
+    assert dry_burned == [] and dry_rehearsed == burned
+    assert not any(re.search(r" S[1-9]", l) for l in out if l.startswith("G1"))      # and still nothing fires
+
+
+def test_a_failing_rehearsal_watcher_never_stops_the_rehearsal():
+    ctx, clock = rotary(armed=False, dry_run=True)
+    clock, sender, bridge, session, written = rig(ctx)
+
+    def boom(mv, start, context):
+        raise RuntimeError("watcher bug")
+    bridge.rehearse_watch = boom
+    replies = feed(session, bridge, clock, capture("rotary-start", "rotary-stop"))
+    assert all(r == "ok" for t, r in replies)
+
+
+# -- air assist (the 20W and 40W pump: M8 on, M9 off) -----------------------------------------
+
+def test_lightburns_air_assist_reaches_the_printer_with_the_beam_off_first():
+    """LightBurn 2.1.04 sends M8 before the first move and M9 straight after the last burn, before
+    its own M5. The firmware's M8/M9 wait for the planner while the PWM holds the last block's
+    power, so the bridge puts M5 in front of the M9."""
+    ctx, clock = rotary(module="40W")
+    clock, sender, bridge, session, written = rig(ctx)
+    replies = feed(session, bridge, clock, [b"(lhp head=40W mode=rotary dia=78)\n" + JOB])
+    assert all(r == "ok" for t, r in replies), replies
+    stream = [l for l, c in sender.lines]
+    burn = [i for i, l in enumerate(stream) if re.search(r"^G1 .* S51 ", l)]
+    assert burn and stream.count("M8") == 1 and stream.count("M9") == 1
+    assert stream.index("M8") < burn[0]
+    m9 = stream.index("M9")
+    assert m9 > burn[-1] and stream[m9 - 1] == "M5"
+    assert not bridge.air
+
+
+def test_air_assist_goes_off_on_a_stop_a_disarm_and_the_end_of_the_program():
+    ctx, clock = rotary(module="40W")
+    clock, sender, bridge, session, written = rig(ctx)
+    feed(session, bridge, clock, [b"(lhp head=40W mode=rotary dia=78)\nG90\nM4\nM8\nG0 X50A10\nG1 X60S100F1200\n"])
+    assert bridge.air
+    bridge.reset()                                       # LightBurn's Stop
+    lines = [l for l, c in sender.lines]
+    assert lines[-2:] == ["M5", "M9"] and not bridge.air
+    feed(session, bridge, clock, [b"(lhp head=40W mode=rotary dia=78)\nM8\nG0 X50A10\n"])
+    assert bridge.air
+    bridge.set_context(None)                             # disarmed in OctoPrint
+    assert [l for l, c in sender.lines][-1] == "M9" and not bridge.air
+    r = rg.Reader(("X", "Y"))
+    r.feed_line("M8")
+    assert r.air
+    r.feed_line("M2")
+    assert not r.air
+    r.feed_line("M8")
+    r.reset()
+    assert not r.air
+
+
+def test_air_assist_with_the_beam_off_sends_no_extra_m5():
+    ctx, clock = rotary(module="40W")
+    clock, sender, bridge, session, written = rig(ctx)
+    feed(session, bridge, clock, [b"(lhp head=40W mode=rotary dia=78)\nG90\nM8\nM9\n"])
+    lines = [l for l, c in sender.lines]
+    assert lines[-2:] == ["M8", "M9"]
+
 def test_a_disarm_is_never_held_over_from_the_job_before():
     ctx, clock = rotary()
     c, sender, bridge, session, written = rig(ctx, window=1, depth=500)
@@ -1194,3 +1272,23 @@ def test_a_new_mode_stops_a_burn_the_printer_still_has():
     assert not bridge.queue and not bridge.inflight and bridge.burning
     bridge.set_context(None)
     assert sender.urgent_lines == ["M410"] and laser(sender).power == 0
+
+
+def test_a_stop_with_the_air_off_still_queued_turns_the_pump_off():
+    clock, ctx, sender, bridge, session = flat_rig()
+    sender.instant = False
+    for l in HEAD + ("M8", "G0 X10 Y10", "G1 X60 S200 F1200", "M9", "M5"):
+        session.handle(l)
+    printer(sender, bridge, 12)
+    air = [l for l, c in sender.lines if l in ("M8", "M9")]
+    assert air == ["M8"] and bridge.queue
+    bridge.reset()
+    assert [l for l, c in sender.lines if l in ("M8", "M9")] == ["M8", "M9"] and not bridge.air
+
+
+def test_an_air_off_handed_over_but_not_written_counts_as_not_sent():
+    clock, ctx, sender, bridge, session = flat_rig()
+    bridge.air = True
+    bridge.inflight.append(("M9", None, 0.0, "air"))             # OctoPrint has it, the printer does not
+    bridge.reset()
+    assert "M9" in [l for l, c in sender.lines] and not bridge.air

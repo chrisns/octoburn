@@ -156,9 +156,17 @@ _REPORT_BITS = ("Laser security state", "Laser temp", "imu temp", "roll:", "pitc
 
 
 def unglue_ok(line):
-    """A laser-report fragment with the printer's "ok" glued to its end -> "ok"; else the line."""
-    if line and line != "ok" and line.endswith("ok") and any(b in line for b in _REPORT_BITS):
-        return "ok"
+    """A laser-report fragment with the printer's "ok" glued to its end -> "ok"; else the line.
+
+    OctoPrint hands its receive hook the line WITH its line ending ("...pwm_pin_pullok\n"), so the
+    test is made on the bare text and the ending is kept. Until 2026-11-30 the ending made the test
+    fail every time: the repair had never once fired on the printer, and on 2026-11-28 20:19:51 a
+    glued ok stalled OctoPrint for six minutes between two bands of a rotary job."""
+    if not line:
+        return line
+    bare = line.rstrip()
+    if bare != "ok" and bare.endswith("ok") and any(b in bare for b in _REPORT_BITS):
+        return "ok" + line[len(bare):]
     return line
 
 

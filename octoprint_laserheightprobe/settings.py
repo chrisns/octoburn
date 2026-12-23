@@ -65,6 +65,9 @@ DEFAULTS = dict(
     tap_test=True,
     lightburn_invert=False,
     laser_modules=DEFAULT_MODULES,
+    # each module's body round its beam, for rotary jobs: "name = gap, -X, -Y, +X, +Y" (mm), one per
+    # line. gap: focus up to its lowest point. Empty: what is known (the 10W and the 2W IR).
+    module_bodies="",
     points="",
     selected_module="10W",
     # The calibration's reference touch. Flat scalars, so OctoPrint stores them plainly.
@@ -176,12 +179,21 @@ DEFAULTS = dict(
     # 2000-2400 deg/min, never slower. Faster moves are slowed to it with their power scaled.
     rotary_max_b_feed=1500.0,
     link_power_s=3.0,
+    # A total hang (no oks and no reports at all): nothing received for this long while a bridge job
+    # runs cuts the power at once (the same switch). 0 turns the rule off.
+    link_hang_s=8.0,
     emergency_power_switch="",
+    # The job queue (jobrunner.py). LightBurn's remote (UDP 19840) is asked at the address its bridge
+    # connection came from; lightburn_host names another one. job_notify_service: a Home Assistant
+    # notify service ("notify.mobile_app_phone") told when the queue finishes or needs someone.
+    lightburn_host="",
+    job_notify_service="",
 )
 
 # (low, high) for each number.
 RANGES = dict(
     link_ok_s=(0.5, 10.0),
+    link_hang_s=(0.0, 120.0),
     rotary_max_b_feed=(300.0, 2400.0),
     link_power_s=(1.0, 30.0),
     http_timeout=(0.2, 10.0),
@@ -404,6 +416,10 @@ def format_stages(stages):
 
 # -- laser modules ------------------------------------------------------------
 
+BODY_GAP_LIMIT = 60.0           # mm: a module hanging higher than this over its focus is a typing mistake
+BODY_REACH_LIMIT = 200.0
+
+
 def _optional(name, label, value, limit):
     value = value.strip()
     if not value:
@@ -443,6 +459,31 @@ def parse_modules(text):
     if not modules:
         raise SettingsError("laser modules: list at least one")
     return modules
+
+
+def parse_bodies(text):
+    """'40W = 8, 60, 50, 60, 50' -> {"40W": {"gap": 8.0, "reach": (60.0, 50.0, 60.0, 50.0)}}: the gap from
+    the focus up to the module's lowest point, and its reach from the beam to -X, -Y, +X, +Y."""
+    bodies = {}
+    for line in _text(text).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        name, _, value = line.partition("=")
+        name = name.strip()
+        fields = [f.strip() for f in value.split(",")]
+        if not name or len(fields) != 5 or not all(re.match("^%s$" % _NUMBER, f) for f in fields):
+            raise SettingsError("module bodies: %r must be \"name = gap, -X, -Y, +X, +Y\" in mm" % line)
+        if name in bodies:
+            raise SettingsError("module bodies: %r is listed twice" % name)
+        numbers = [float(f) for f in fields]
+        if not 0.0 <= numbers[0] <= BODY_GAP_LIMIT:
+            raise SettingsError("module bodies: %s's gap %g must be 0 to %g mm" % (name, numbers[0], BODY_GAP_LIMIT))
+        if not all(0.0 < n <= BODY_REACH_LIMIT for n in numbers[1:]):
+            raise SettingsError("module bodies: %s's reach must be above 0 and at most %g mm each way (no minus "
+                                "signs)" % (name, BODY_REACH_LIMIT))
+        bodies[name] = dict(gap=numbers[0], reach=tuple(numbers[1:]))
+    return bodies
 
 
 def _short(value):
@@ -610,6 +651,7 @@ def routine_config(raw, require_heights=True):
                             % (config["max_samples"], config["samples"]))
     config["stages"] = parse_stages(raw["stages"])
     config["laser_modules"] = parse_modules(raw["laser_modules"])
+    config["module_bodies"] = parse_bodies(raw["module_bodies"])
     config["points"] = parse_points(raw["points"])
     config["selected_module"] = str(raw["selected_module"] or "")
     config["bridge_allow"] = parse_allow(raw["bridge_allow"])
@@ -650,9 +692,27 @@ def link_config(raw):
     switch = _text(raw.get("emergency_power_switch")).strip()
     if switch and not _ENTITY.match(switch):
         raise SettingsError("emergency_power_switch %r is not a Home Assistant entity id (like switch.name)" % switch)
+    hang_s = number("link_hang_s", raw.get("link_hang_s"))
+    if 0 < hang_s < 5.0:
+        raise SettingsError("link_hang_s must be 0 (off) or at least 5 s: the printer's reports come every 2 s")
     return dict(ok_s=number("link_ok_s", raw.get("link_ok_s")), power_s=number("link_power_s", raw.get("link_power_s")),
-                switch=switch, ha_url=_text(raw.get("purifier_ha_url")).strip().rstrip("/"),
+                hang_s=hang_s, switch=switch, ha_url=_text(raw.get("purifier_ha_url")).strip().rstrip("/"),
                 ha_token=_text(raw.get("purifier_ha_token")))
+
+
+_HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def job_config(raw):
+    """The job queue's settings. Raises SettingsError."""
+    raw = dict(DEFAULTS, **(raw or {}))
+    host = _text(raw.get("lightburn_host")).strip()
+    if host and not _HOST.match(host):
+        raise SettingsError("lightburn_host %r is not a host name or an address" % host)
+    service = _text(raw.get("job_notify_service")).strip()
+    if service and not (_ENTITY.match(service) and service.startswith("notify.")):
+        raise SettingsError("job_notify_service %r is not a Home Assistant notify service (like notify.phone)" % service)
+    return dict(host=host, notify=service)
 
 
 def parse_allow(text):

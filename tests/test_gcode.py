@@ -83,6 +83,16 @@ def test_an_ok_glued_into_the_laser_report_is_handed_back_as_ok():
     assert gcode.unglue_ok("pin_pulldown_state_: 0, pwm_pin_pullup_state_: 1ok") == "ok"
 
 
+def test_a_glued_ok_is_repaired_with_the_line_ending_octoprint_leaves_on():
+    # 2026-11-28 20:19:51 (serial.log): the ok of an M400 landed inside the 2W IR's report. OctoPrint
+    # gives the hook the line with its "\n"; the repair tested the raw text, never matched, and
+    # OctoPrint waited for that ok until a hand-sent fake_ack at 20:23:24.
+    assert gcode.unglue_ok("Laser temp: 30, imu temp: 33, roll: 0, pitch: 0, pwm_pin_pullok\n") == "ok\n"
+    assert gcode.unglue_ok("Laser temp: 30, imu temp: 33, roll: 0, pitch: 0, pwm_pin_pullok\r\n") == "ok\r\n"
+    assert gcode.unglue_ok("down_state_: 0, pwm_pin_pullup_state_: 1\n") == "down_state_: 0, pwm_pin_pullup_state_: 1\n"
+    assert gcode.unglue_ok("ok\n") == "ok\n"
+
+
 def test_ordinary_lines_pass_through_unchanged():
     for line in ("ok", "ok T:0.00", "Laser temp: 29, imu temp: 33, roll: 0, pitch: 0, "
                  "pwm_pin_pulldown_state_: 0, pwm_pin_pullup_state_: 1",

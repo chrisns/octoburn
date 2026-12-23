@@ -52,6 +52,8 @@ def test_every_name_a_binding_uses_exists():
         "text", "colour", "title", "label", "icon", "level", "value", "id", "view_lb", "box", "tone", "fix", "key",
         # foreach: burnRows (Recent burns)
         "src", "when", "detail", "status",
+        # foreach: jobStrip and its bands; jobOpen; jobPlans; objLibrary (the Job pane, saved objects)
+        "name", "bands", "done", "total", "css", "state", "note", "change",
     }
     javascript = {"function", "return", "true", "false", "null", "undefined", "typeof", "new", "this", "var",
                   "Math", "String", "Number", "parseFloat", "parseInt", "window", "document", "event"}

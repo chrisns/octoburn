@@ -19,6 +19,17 @@ and then arrive. Seen at 21:34 on 2026-11-23: the guard faked two oks that were 
 the burn; all three arrived the moment it quickstopped. So the guard estimates when the queued motion
 ends (each G0/G1's length over its feed, X/Y/Z in mm and B in degrees) and waits `ok_s` past that.
 
+A total hang is a different fault (2026-11-25 13:20:48, mid-band): the firmware stops everything,
+oks and temperature reports alike, with the beam wherever it was. The lost-ok rule needs a burn
+line to be the one waiting, and M410 and M5 mean nothing to a dead firmware, so there is a second
+rule: while a bridge job runs (`running()`), nothing at all received for `hang_s` (the reports come
+every 2 s), looked at again a second later, cuts the power straight away. The last B sent is kept:
+every move of a raster line has the same B, so after the power is back the rotary's angle is known
+(plain G28, then G92 B<that angle>). For 17 hours of burns in November 2026 this ran as a shell
+script beside the plugin; it is the same rule. Its margin, measured over the serial logs of 25 to 30
+November 2026 (33.7 hours with motion lines streaming, 2.2 million lines received): the longest
+silence while streaming was 2.1 s, the reports' own interval. 8 s is four of those.
+
 Pure logic with an injected clock and actions, so it can be replayed against real serial logs.
 """
 from __future__ import absolute_import, division
@@ -67,12 +78,21 @@ def is_burn(cmd):
 
 
 class LinkGuard(object):
+    HANG_CONFIRM_S = 1.0     # a silence is looked at again this much later before the power goes
+
     def __init__(self, fake_ack, stop, power_off=None, log=None, clock=time.monotonic,
-                 ok_s=2.0, power_s=3.0):
+                 ok_s=2.0, power_s=3.0, hang_s=0.0, running=None):
         self.fake_ack, self.stop, self.power_off = fake_ack, stop, power_off
         self.log = log or (lambda text: None)
         self.clock = clock
         self.ok_s, self.power_s = float(ok_s), float(power_s)
+        self.hang_s = float(hang_s or 0.0)   # 0: no hang rule
+        self.running = running               # fn() -> True while a bridge job is being sent
+        self.heard_at = None                 # the last line of any kind from the printer
+        self.run_since = None                # when running() last turned true
+        self.silent_since = None             # a silence past hang_s, waiting for its second look
+        self.last_sent = None                # the last line sent (for the hang report)
+        self.hang = None                     # dict(at, silent_s, last_b, last_line) once the hang rule fired
         self.waiting = None          # (since, cmd) of the line sent after the last ok
         self.alive_at = None         # the last line received that was not an ok
         self.faked = 0               # oks of burn lines faked since the last real one
@@ -131,6 +151,7 @@ class LinkGuard(object):
     # -- the hooks ---------------------------------------------------------------------------
     def sent(self, cmd):
         now = self.clock()
+        self.last_sent = cmd
         if (cmd or "").strip().upper().startswith("M410"):
             self.busy_until = None                    # the queued motion it was waiting out is gone
             self.recent.clear()
@@ -159,6 +180,9 @@ class LinkGuard(object):
     def received(self, line):
         if line is None:
             return
+        if line.strip():
+            self.heard_at = self.clock()
+            self.silent_since = None
         if line.strip().lower().startswith("ok"):
             self.waiting = None
             self.faked = self.faked_waits = 0
@@ -170,8 +194,52 @@ class LinkGuard(object):
             self.alive_at = self.clock()
 
     # -- the check (called a few times a second) ---------------------------------------------
+    def _hang_step(self, now):
+        """The total hang: True when the power was cut for it."""
+        if not self.hang_s or self.running is None or self.powered_off:
+            return False
+        try:
+            running = bool(self.running())
+        except Exception:                                          # noqa: BLE001
+            running = False
+        if not running:
+            self.run_since = self.silent_since = None
+            return False
+        if self.run_since is None:
+            self.run_since = now
+        heard = max(self.heard_at if self.heard_at is not None else self.run_since, self.run_since)
+        if now - heard <= self.hang_s:
+            self.silent_since = None
+            return False
+        if self.silent_since is None:
+            self.silent_since = now                                # look again before acting
+            return False
+        if now - self.silent_since < self.HANG_CONFIRM_S:
+            return False
+        last = (self.last_sent or "").strip()
+        self.hang = dict(at=now, silent_s=round(now - heard, 1), last_b=self.pos.get("B"), last_line=last)
+        self._act("hang", "the printer has sent nothing for %.1f s while a burn runs (its reports come every 2 s): "
+                          "the firmware has hung. Cutting its power. Last line sent: %s%s"
+                  % (now - heard, last or "none",
+                     "; the rotary was at B%.3f (after power-on: plain G28, then G92 B%.3f)"
+                     % (self.pos["B"], self.pos["B"]) if "B" in self.pos else ""))
+        if self.power_off is not None:
+            try:
+                self.power_off()
+            except Exception as exception:                         # noqa: BLE001
+                self.log("Link guard: cutting the power failed: %s. SWITCH THE PRINTER OFF BY HAND." % exception)
+        self.powered_off = True
+        self.waiting = None
+        try:
+            self.stop()                                            # the bridge alarms, so LightBurn's job ends
+        except Exception as exception:                             # noqa: BLE001
+            self.log("Link guard: stopping the bridge failed: %s" % exception)
+        return True
+
     def step(self):
         now = self.clock()
+        if self._hang_step(now):
+            return
         if self.stopped_at is not None and not self.powered_off and now - self.stopped_at > self.power_s:
             self._act("power", "no real ok %.1f s after stopping the burn: cutting the power" % (now - self.stopped_at))
             if self.power_off is not None:

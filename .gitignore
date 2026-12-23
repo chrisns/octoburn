@@ -13,3 +13,4 @@ _site/
 hardware/firmware/secrets.yaml
 hardware/firmware/*.ttf
 hardware/firmware/.esphome/
+tools/.ui_preview/

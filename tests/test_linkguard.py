@@ -173,6 +173,117 @@ def test_the_queue_estimate_counts_only_the_moves_the_firmware_can_hold():
     assert g.busy_until - clock.t <= linkguard.PLANNER_MOVES * 0.4 + 1e-6
 
 
+# -- the total hang (2026-11-25 13:20:48): no oks AND no reports ---------------------------------
+
+def hang_guard(clock, acts, running=lambda: True, hang_s=8.0):
+    return linkguard.LinkGuard(fake_ack=lambda: acts.append("fake_ack"), stop=lambda: acts.append("stop"),
+                               power_off=lambda: acts.append("power"), clock=clock, hang_s=hang_s, running=running)
+
+
+def silence(g, clock, seconds, step=0.1):
+    end = clock.t + seconds
+    while clock.t + step <= end:
+        clock.t += step
+        g.step()
+
+
+def test_real_burning_never_looks_like_a_hang():
+    # every real excerpt with the hang rule on and a job "running" throughout: the longest gap
+    # between two lines from the printer is nowhere near 8 s, and the rule never fires
+    for name in ("normal_minute.log", "m3_wait_after_travel.log", "slow_queue_not_lost.log",
+                 "slow_queue_not_lost2.log"):
+        clock, acts = Clock(), []
+        g, _ = replay(name, guard=hang_guard(clock, acts))
+        assert g.hang is None and "power" not in acts, (name, acts)
+    for name in ("stall1_glued_report.log", "stall2_band_pass.log", "stall3_after_travel.log"):
+        # a lost ok (the printer still reporting) is the other rule's business, not a hang
+        clock, acts = Clock(), []
+        g, _ = replay(name, guard=hang_guard(clock, acts), hang_s=30.0)
+        assert g.hang is None, name
+        assert acts[:1] == ["fake_ack"], (name, acts)
+
+
+def test_the_longest_silence_in_real_burning_leaves_a_wide_margin():
+    worst = 0.0
+    for name in ("normal_minute.log", "slow_queue_not_lost.log", "slow_queue_not_lost2.log"):
+        last = None
+        for raw in open(os.path.join(DATA, name), errors="replace"):
+            m = LINE.match(raw.rstrip("\n"))
+            if m and m.group(2) == "Recv":
+                t = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S,%f").timestamp()
+                if last is not None:
+                    worst = max(worst, t - last)
+                last = t
+    assert worst < 4.0, worst
+
+
+def test_a_total_hang_mid_burn_cuts_the_power_within_ten_seconds_and_keeps_the_angle():
+    # a real minute of burning, then nothing at all, as on 25 Nov
+    clock, acts = Clock(), []
+    g, _ = replay("normal_minute.log", guard=hang_guard(clock, acts))
+    clock = g.clock                                 # replay drives the guard with its own clock
+    assert acts == []
+    last_b = g.pos.get("B")
+    t0 = clock.t
+    silence(g, clock, 8.9)
+    assert acts == [], "not before hang_s and the second look"
+    silence(g, clock, 0.6)
+    assert acts == ["power", "stop"] and g.powered_off
+    assert clock.t - t0 < 10.0
+    assert g.hang["last_b"] == last_b and last_b is not None
+    assert g.hang["silent_s"] >= 8.0 and g.hang["last_line"]
+    assert g.events[-1][1] == "hang"
+    silence(g, clock, 30.0)
+    assert acts == ["power", "stop"], "once"
+
+
+def test_silence_with_no_job_running_is_not_a_hang():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts, running=lambda: False)
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
+    silence(g, clock, 120.0)
+    assert acts == [] and g.hang is None
+
+
+def test_a_job_that_starts_after_a_quiet_spell_gets_its_full_time():
+    # the printer was quiet (disconnected, say) long before the job began: the count starts with the job
+    clock, acts = Clock(), []
+    state = dict(run=False)
+    g = hang_guard(clock, acts, running=lambda: state["run"])
+    silence(g, clock, 60.0)
+    state["run"] = True
+    silence(g, clock, 7.0)
+    assert acts == []
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
+    silence(g, clock, 7.0)
+    assert acts == []
+
+
+def test_a_line_before_the_second_look_cancels_it():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts)
+    g.received("ok")
+    silence(g, clock, 8.5)                          # past hang_s: first look
+    assert g.silent_since is not None and acts == []
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")      # it was only slow
+    silence(g, clock, 5.0)
+    assert acts == [] and g.hang is None
+
+
+def test_the_hang_rule_is_off_at_zero_and_without_a_power_switch_it_still_stops_the_bridge():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts, hang_s=0.0)
+    g.received("ok")
+    silence(g, clock, 60.0)
+    assert acts == []
+    clock, acts = Clock(), []
+    g = linkguard.LinkGuard(fake_ack=lambda: None, stop=lambda: acts.append("stop"), power_off=None, clock=clock,
+                            hang_s=8.0, running=lambda: True)
+    g.received("ok")
+    silence(g, clock, 12.0)
+    assert acts == ["stop"] and g.hang is not None
+
+
 def test_a_lost_ok_of_an_m5_or_m400_is_faked_long_after_the_head_arrived():
     for cmd in ("M5", "M400"):
         clock, acts = Clock(), []

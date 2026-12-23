@@ -273,3 +273,64 @@
 .lhp-demo { margin-top: 8px; }
 .lhp-demo summary { cursor: pointer; }
 .lhp-demo-video { display: block; width: 100%; max-width: 640px; margin: 6px 0; background: #000; border-radius: 4px; }
+/* ------------------------------------------------------------------ the job queue, 2026-11-30 */
+.lhp-job {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
+    padding: 14px 16px; margin: 0 0 12px; border-radius: 10px;
+    border: 1px solid rgba(128, 128, 128, 0.25); border-left-width: 6px; background: rgba(128, 128, 128, 0.05);
+}
+.lhp-job-icon { flex: none; font-size: 28px; width: 36px; text-align: center; opacity: 0.85; }
+.lhp-job-main { flex: 1 1 220px; min-width: 0; }
+.lhp-job-title { font-size: 20px; line-height: 26px; font-weight: 700; letter-spacing: 0.2px; }
+.lhp-job-text { font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+.lhp-job-safe {
+    flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 16px;
+    font-size: 12px; font-weight: 600; line-height: 18px;
+}
+.lhp-job-safe-ok { background: rgba(60, 154, 74, 0.14); color: #2c7a39; border: 1px solid rgba(60, 154, 74, 0.45); }
+.lhp-job-safe-no { background: #c62828; color: #fff; border: 1px solid #c62828; }
+.lhp-job-empty { border-left-color: rgba(128, 128, 128, 0.45); }
+.lhp-job-empty .lhp-job-title { opacity: 0.8; }
+.lhp-job-held { border-left-color: #e0a018; background: rgba(224, 160, 24, 0.08); }
+.lhp-job-wait { border-left-color: #3a87ad; background: rgba(58, 135, 173, 0.09); }
+.lhp-job-run { border-left-color: #c62828; background: rgba(198, 40, 40, 0.07); }
+.lhp-job-run .lhp-job-icon { color: #c62828; animation: lhp-flicker 1.4s ease-in-out infinite; }
+.lhp-job-need { border-left-color: #c62828; background: rgba(198, 40, 40, 0.12); box-shadow: 0 0 0 3px rgba(198, 40, 40, 0.12); }
+.lhp-job-need .lhp-job-title { color: #b71c1c; }
+.lhp-job-done { border-left-color: #3c9a4a; background: rgba(60, 154, 74, 0.09); }
+.lhp-job-done .lhp-job-icon { color: #3c9a4a; }
+@keyframes lhp-flicker { 50% { opacity: 0.45; transform: scale(0.94); } }
+
+.lhp-job-sum { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; font-size: 13px; }
+.lhp-job-sum strong { font-size: 22px; line-height: 26px; }
+.lhp-strips { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.lhp-strip { display: flex; align-items: center; gap: 8px; }
+.lhp-strip-name { flex: 0 0 64px; font-size: 11px; font-family: Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }
+.lhp-strip-bands { flex: 1; display: flex; gap: 2px; min-width: 0; }
+.lhp-strip-count { flex: 0 0 auto; font-size: 11px; opacity: 0.7; min-width: 38px; text-align: right; }
+.lhp-band { display: inline-block; flex: 1 1 0; min-width: 3px; max-width: 28px; height: 14px; border-radius: 2px; background: rgba(128, 128, 128, 0.28); }
+.lhp-legend .lhp-band { flex: none; width: 12px; height: 10px; margin: 0 3px 0 8px; vertical-align: -1px; }
+.lhp-legend .lhp-band:first-child { margin-left: 0; }
+.lhp-band-done { background: #3c9a4a; }
+.lhp-band-running { background: #e0a018; animation: lhp-flicker 1.2s ease-in-out infinite; }
+.lhp-band-failed { background: #c62828; }
+.lhp-band-partial, .lhp-band-interrupted { background: repeating-linear-gradient(45deg, #e0661b, #e0661b 3px, #f3b48b 3px, #f3b48b 6px); }
+.lhp-band-skipped { background: repeating-linear-gradient(90deg, rgba(128, 128, 128, 0.45), rgba(128, 128, 128, 0.45) 2px, transparent 2px, transparent 4px); }
+.lhp-band-rehearsed { background: #3a87ad; }
+.lhp-rows { margin: 2px 0 8px; }
+.lhp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 0; border-top: 1px solid rgba(128, 128, 128, 0.16); }
+.lhp-row:first-child { border-top: 0; }
+.lhp-row-main { flex: 1 1 240px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.lhp-row-actions { flex: none; display: flex; flex-wrap: wrap; gap: 4px; }
+.lhp-file { position: relative; overflow: hidden; margin: 0; }
+.lhp-file input[type=file] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.lhp-fields input[type=time] { width: 96px; }
+.lhp-fields input.input-xlarge { max-width: 100%; }
+@media (max-width: 767px) {
+    .lhp-job { padding: 12px; }
+    .lhp-job-title { font-size: 18px; }
+    .lhp-job-safe { flex: 1 1 100%; justify-content: center; }
+    .lhp-strip-name { flex-basis: 48px; }
+    .lhp-fields input.input-xlarge, .lhp-fields input.input-medium { width: 100%; box-sizing: border-box; height: 30px; }
+    .lhp-fields label { flex-wrap: wrap; }
+}
