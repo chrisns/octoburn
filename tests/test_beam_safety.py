@@ -626,3 +626,44 @@ def test_picking_an_armed_mode_waits_for_a_stream_that_started_unarmed(module, t
     with pytest.raises(ValueError, match="still running"):
         p._api_bridge_mode(dict(mode="flat", focus_z=30.0, laser=True))
     assert p._grbl.context is before
+
+
+# -- the queue's arm, and the guard's settings ------------------------------------------------
+
+def test_arming_with_the_mode_switches_the_hand_pointer_off(module, tmp_path):
+    p = tp._armed_flat(module, tmp_path)
+    p._grbl.set_context(None)
+    lit = []
+    p._pointer_kind = "spot"
+    p._pointer_light = lambda on, config=None: lit.append(on)
+    p._grbl.set_pointer(5.0)
+    p._api_bridge_mode(dict(mode="flat", focus_z=30.0, laser=True, arm_minutes=9))      # as the job queue arms
+    assert lit == [False] and p._grbl.pointer is None
+    lit[:] = []
+    p._grbl.set_context(None)
+    p._api_bridge_mode(dict(mode="flat", focus_z=30.0))
+    assert lit == []                                                     # unarmed: the pointer is the user's
+
+
+def test_a_hang_time_the_guard_would_refuse_cannot_be_saved(module, tmp_path):
+    p = tp.make_plugin(module, tp.Rig(), tmp_path)
+    with pytest.raises(ValueError, match="link_hang_s"):
+        p.on_settings_save(dict(link_hang_s=3))
+    p.on_settings_save(dict(link_hang_s=0))
+    p.on_settings_save(dict(link_hang_s=6))
+
+
+def test_a_bad_time_in_the_settings_does_not_lose_the_power_switch(module, tmp_path):
+    p = tp.make_plugin(module, tp.Rig(), tmp_path)
+    p._settings.values.update(link_hang_s=3, emergency_power_switch="switch.printer", purifier_ha_url="http://ha.test",
+                              purifier_ha_token="t")
+    p._link_start()
+    p._link_running = False
+    assert p._link_cfg["switch"] == "switch.printer" and p._link_cfg["hang_s"] == 8.0
+
+
+def test_a_module_gap_stored_as_text_is_brought_back_too(module, tmp_path):
+    p = tp.make_plugin(module, tp.Rig(), tmp_path)
+    p._settings.global_get = lambda path, **kw: dict(module_gap="12", bridge_backlash_x=0.1)
+    p.on_settings_migrate(2, 1)
+    assert p._settings.get(["module_gap"]) == 10.0

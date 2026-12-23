@@ -236,7 +236,7 @@
     <label class="control-label">Module bodies</label>
     <div class="controls">
       <textarea rows="3" class="input-xlarge" data-bind="value: settings.plugins.laserheightprobe.module_bodies"></textarea>
-      <span class="help-block">One per line: <code>name = gap, -X, -Y, +X, +Y</code> in mm. The gap is from the focus up to the module's lowest point; the other four are how far its body reaches from the beam each way, without minus signs. A rotary job is refused with a module that is not known here: only the 10W and the 2W IR are built in. The bridge uses it to refuse a burn beside a step the module would hit.</span>
+      <span class="help-block">One per line: <code>name = gap, -X, -Y, +X, +Y</code> in mm. The gap is from the focus up to the module's lowest point; the other four are how far its body reaches from the beam each way, without minus signs. A line for the 10W or the 2W IR replaces the built-in size. A rotary job is refused with a module that is not known here: only the 10W and the 2W IR are built in. The bridge uses it to refuse a burn beside a step the module would hit.</span>
     </div>
   </div>
   <div class="control-group">
@@ -275,7 +275,8 @@
     <div class="controls">
       <input type="text" class="input-large" autocomplete="off" placeholder="switch.printer_mains" data-bind="value: settings.plugins.laserheightprobe.emergency_power_switch">
       <span class="help-block">A Home Assistant switch on the printer's mains. The link guard switches it off when the printer
-        stops answering mid-burn and the beam cannot be stopped any other way. Empty: it can only say so.</span>
+        stops answering mid-burn and the beam cannot be stopped any other way. Uses the Home Assistant address and token
+        below. Empty: it can only say so. Takes effect after a restart.</span>
     </div>
   </div>
   <div class="control-group">
@@ -284,7 +285,7 @@
       <input type="number" step="1" class="input-mini" data-bind="value: settings.plugins.laserheightprobe.link_hang_s">
       <span class="help-block">While LightBurn's job is being sent: nothing at all from the printer for this long (its reports
         come every 2 s) means its firmware has hung with the beam wherever it was, and the power is cut. 8 is proven over
-        17 hours of burns; 0 turns the rule off. Takes effect after a restart.</span>
+        17 hours of burns; 0 turns the rule off, otherwise 5 to 120. It needs the emergency power switch. Takes effect after a restart.</span>
     </div>
   </div>
   <div class="control-group">

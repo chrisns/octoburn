@@ -388,7 +388,7 @@
       Nothing burns from the queue until you say the angle is back.
       <div class="lhp-actions">
         <button class="btn btn-danger" data-bind="click: jobHangAck, enable: canProbe, css: {'lhp-arm-pending': jobHangPending}">
-          <i class="fas fa-check"></i> <span data-bind="text: jobHangPending() ? 'Click again: G28 and G92 B are done' : 'The angle is restored'"></span></button>
+          <i class="fas fa-check"></i> <span data-bind="text: jobHangPending() ? 'Click again: homed, and G92 B sent' : 'The angle is restored'"></span></button>
       </div>
     </div>
 
@@ -438,7 +438,7 @@
         <button class="btn btn-primary" data-bind="click: jobStart, enable: jobCanStart, visible: !jobBusy()">
           <i class="fas fa-play"></i> <span data-bind="text: jobStartLabel"></span></button>
         <button class="btn" data-bind="click: jobHold, enable: canProbe, visible: jobBusy"
-                title="The band burning now finishes (five minutes at most), then the laser is switched off and the queue waits">
+                title="The band burning now finishes (its length is in the plan), then the laser is switched off and the queue waits">
           <i class="fas fa-pause"></i> <span data-bind="text: jobState() === 'waiting' ? 'Cancel the start' : 'Hold after this band'"></span></button>
         <button class="btn btn-danger" data-bind="click: jobStop, enable: canProbe, visible: jobState() === 'running', css: {'lhp-arm-pending': jobStopPending}"
                 title="Beam off at once. The band in progress is left part burned.">
@@ -577,7 +577,7 @@
       </div>
       <!-- /ko -->
       <div class="lhp-fields">
-        <label>Save the measurement as <input type="text" class="input-medium" placeholder="Contigo mug" data-bind="textInput: objName"></label>
+        <label>Save the measurement as <input type="text" class="input-medium" placeholder="blue mug" data-bind="textInput: objName"></label>
         <label>note <input type="text" class="input-medium" placeholder="optional" data-bind="textInput: objNote"></label>
         <button class="btn btn-small" data-bind="click: objSave, enable: canProbe() && !!rotary() && objName().length > 0"><i class="fas fa-save"></i> Save</button>
       </div>
@@ -589,7 +589,7 @@
           </div>
           <div class="lhp-row-actions">
             <button class="btn btn-small" data-bind="click: function () { $parent.objLoad(name, false); }, enable: $parent.canProbe() && !$parent.jobBusy()"
-                    title="A like object clamped afresh: the shape comes back, marked stale until it is checked on this clamping">Like object</button>
+                    title="A like object clamped afresh: the shape comes back, marked stale. Look at it on this clamping, then press Use it as it is with a reason, or measure again">Like object</button>
             <button class="btn btn-small" data-bind="click: function () { $parent.objLoad(name, true); }, enable: $parent.canProbe() && !$parent.jobBusy()"
                     title="Only when the object has not left the chuck since it was measured">Same clamping</button>
             <button class="btn btn-small" data-bind="click: function () { $parent.objForget(name); }, enable: $parent.canProbe(), css: {'lhp-arm-pending': $parent.objForgetPending() === name}"><span data-bind="text: $parent.objForgetPending() === name ? 'Click again' : 'Forget'"></span></button>
@@ -602,7 +602,7 @@
           <i class="fas fa-upload"></i> Import a record
           <input type="file" accept=".json,application/json" data-bind="event: {change: objImportFile}, enable: canProbe() && !jobBusy()">
         </label>
-        <label class="checkbox lhp-inline" title="Only for a record built from this clamping's own touches. Otherwise it comes in stale, to be checked here first.">
+        <label class="checkbox lhp-inline" title="Only for a record built from this clamping's own touches. Otherwise it comes in stale: look at it here, then press Use it as it is, or measure again.">
           <input type="checkbox" data-bind="checked: objTrusted"> it describes the object as it sits now</label>
       </div>
       <p class="muted lhp-small">Every record is checked against the bridge's surface model before it is used, the one it replaces is kept
@@ -648,7 +648,7 @@
 
     <div class="lhp-card">
       <h5><i class="fas fa-redo"></i> Turn the rotary</h5>
-      <p class="muted lhp-small">The pin stows and the head goes up before the rotary turns. For levelling with a spirit level, or looking round the object.</p>
+      <p class="muted lhp-small">With the probe on, the pin stows; the head goes up before the rotary turns. For levelling with a spirit level, or looking round the object.</p>
       <div class="lhp-actions">
         <button class="btn btn-small" data-bind="click: function () { rotaryTurn({by: -90}); }, enable: canProbe() && !running() && printerReady()">&minus;90&deg;</button>
         <button class="btn btn-small" data-bind="click: function () { rotaryTurn({by: 90}); }, enable: canProbe() && !running() && printerReady()">+90&deg;</button>

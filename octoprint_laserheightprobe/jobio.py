@@ -19,7 +19,7 @@ import json
 import os
 import time
 
-from . import jobrunner, lightburn_udp
+from . import jobrunner, lightburn_udp, linkguard
 from .jobrunner import JobHold
 
 NUDGES = 2
@@ -124,12 +124,11 @@ class JobIO(object):
         p = self.p
         hang = getattr(p, "_hang", None)
         if hang:
-            b = hang.get("last_b")
+            angle = linkguard.angle_text(hang)
             raise JobHold("the printer's power was cut at %s after its firmware hung mid-burn%s. Nothing burns until "
                           "the rotary's angle is put back and you say so (\"The angle is restored\")"
                           % (time.strftime("%H:%M on %d %b", time.localtime(hang.get("wall") or 0)),
-                             ": the rotary was at B%.3f. After power-on send a plain G28, then G92 B%.3f" % (b, b)
-                             if b is not None else ""))
+                             ": " + angle if angle else ""))
         if p._grbl is None:
             raise JobHold("the LightBurn bridge is off: set bridge_enabled in the settings and restart OctoPrint")
         if p._running():

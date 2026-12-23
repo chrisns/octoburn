@@ -67,7 +67,9 @@ From the top down:
   running (with **Stop**), or something failed. It stays in view while you scroll.
 - **Panes.** **Burn** is the one you use every day. The others depend on what is fitted:
   - flat bed: **Camera**, **Surface**, **Probe**, **Calibrate**;
-  - rotary plugged in: **Rotary** and **Calibrate**.
+  - rotary plugged in: **Rotary** and **Calibrate**;
+  - LightBurn bridge on: **Job**, a long job cut into bands and burned one after another. See the
+    [README](https://github.com/chrisns/octoburn#the-job-queue-a-long-job-in-bands).
 - **Activity log.** The drawer at the bottom lists every move, measurement and refusal, with times.
 
 The **Ready to burn** card at the top of Burn is a checklist. Each line says what is fine, or what
@@ -286,7 +288,8 @@ Stay with every burn. Wear goggles rated for your module's wavelength (450 nm fo
 1064 nm for the 2W infrared), and keep an extinguisher within reach. The checks below catch
 mistakes. They do not replace you.
 
-- The laser fires only when you have **armed** it. Arming takes two clicks and lasts 30 minutes at most.
+- The laser fires only when you have **armed** it. Arming by hand takes two clicks and
+  lasts 30 minutes unless you change it. The job queue arms each band itself after one click on Start.
 - **Door open: no firing.** Opening the door disarms an armed laser and stops the purifier. A burn in
   progress stops: the queue is dropped, the head halts, the beam goes off and LightBurn gets an alarm.
   The job cannot carry on from there: shut the door, press Stop in LightBurn, arm again and restart it.
@@ -300,7 +303,10 @@ mistakes. They do not replace you.
 - **A printer that stops answering.** If the printer stops acknowledging burn lines mid-job,
   the link guard first covers one lost reply, then stops the burn and turns the laser off. If
   you have set an emergency power switch in Home Assistant, it cuts the printer's power when the
-  printer still does not answer.
+  printer still does not answer. If the printer goes completely silent for 8 s mid-job, the switch goes
+  off at once. The job queue then burns nothing until you confirm the rotary's angle.
+- **Module size on the rotary.** On an object with a shoulder or neck, OctoBurn refuses a burn where the
+  module's body would touch a higher part beside the beam.
 - **Rotary speed.** Rotary moves never turn faster than 1500 deg/min by default. Faster burn
   moves are slowed with their power scaled down to match, so the burn depth stays the same.
 - **Air purifier.** It starts with the burn, picks its gear from the smoke the air sensor sees,

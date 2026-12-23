@@ -985,9 +985,8 @@ $(function () {
         self.jobHang = ko.pureComputed(function () {
             var h = (self.job() || {}).hang;
             if (!h) return "";
-            var b = h.last_b === null || h.last_b === undefined ? null : h.last_b.toFixed(3);
             return "The printer's power was cut at " + jobHm(h.wall) + " after its firmware hung mid-burn" +
-                   (b !== null ? ". The rotary was at B" + b + ": switch the printer on, send a plain G28, then G92 B" + b : "") + ".";
+                   (h.angle ? ": " + h.angle : "") + ". The home marks the measurement stale: clear that on the Rotary tab first.";
         });
         self.jobHangPending = ko.observable(false);
         self.jobHangAck = function () {
@@ -1063,7 +1062,7 @@ $(function () {
         self.objLoad = function (name, same) {
             command("rotary_load", {name: name, same_clamping: !!same}).done(function (out) {
                 objSay("\"" + name + "\" is the measurement now" + (out.complete ? "." :
-                       ", marked stale: check it on this clamping before burning (the buttons above)."));
+                       ", marked stale: look at it on this clamping, then press Use it as it is with a reason, or measure again."));
                 self.refresh();
             }).fail(objFail);
         };
@@ -1086,8 +1085,8 @@ $(function () {
                 command("rotary_import", {record: record, trusted: !!self.objTrusted(), note: "from the file " + file.name})
                     .done(function (out) {
                         objSay("Brought in: " + out.summary.diameter.toFixed(2) + " mm, body Y" + out.summary.body_from_y +
-                               " to Y" + out.summary.body_to_y + (out.complete ? "." : ". Marked stale: check it on this " +
-                               "clamping before burning."));
+                               " to Y" + out.summary.body_to_y + (out.complete ? "." : ". Marked stale: look at it on this " +
+                               "clamping, then press Use it as it is with a reason, or measure again."));
                         self.refresh();
                     }).fail(objFail);
             };

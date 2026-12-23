@@ -1774,6 +1774,11 @@ def test_a_new_x_home_makes_a_home_frame_measurement_stale_and_a_matching_housin
     still = dict(check_only=True, housing_shift=dict(dx=0.4, dz=0.0, moved=False, z_differs=False))
     p._on_message(dict(type="done", mode="rotary", result=still))
     assert not p._rotary.get("stale") and p._frame_checked
+    assert p._rotary["complete"] is True                            # and rotary mode takes it again
+    p._rotary["complete"] = False                                   # a run that was never finished stays so
+    p._api_rotary_stale(dict(reason="X homed again since"))
+    p._on_message(dict(type="done", mode="rotary", result=still))
+    assert not p._rotary.get("stale") and p._rotary["complete"] is False
     legacy = _measured()                                            # older measurements: no frame tag, untouched
     p._rotary = legacy
     p.gcode_sent(None, "sent", "G28 X", None, "G28", tags=set())

@@ -1,5 +1,7 @@
 """The serial link guard, replayed against the real stalls of 2026-11-23."""
 import os
+
+import pytest
 import re
 from datetime import datetime
 
@@ -262,7 +264,7 @@ def test_a_job_that_starts_after_a_quiet_spell_gets_its_full_time():
 def test_a_line_before_the_second_look_cancels_it():
     clock, acts = Clock(), []
     g = hang_guard(clock, acts)
-    g.received("ok")
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
     silence(g, clock, 8.5)                          # past hang_s: first look
     assert g.silent_since is not None and acts == []
     g.received(" T:0.00 /0.00 B:-12.81 /0.00")      # it was only slow
@@ -279,9 +281,50 @@ def test_the_hang_rule_is_off_at_zero_and_without_a_power_switch_it_still_stops_
     clock, acts = Clock(), []
     g = linkguard.LinkGuard(fake_ack=lambda: None, stop=lambda: acts.append("stop"), power_off=None, clock=clock,
                             hang_s=8.0, running=lambda: True)
-    g.received("ok")
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
     silence(g, clock, 12.0)
     assert acts == ["stop"] and g.hang is not None
+
+
+def test_a_printer_that_never_reports_by_itself_is_not_taken_for_a_hung_one():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts)
+    g.received("ok T:0.00 /0.00 B:20.00 /0.00")       # an answer to M105, not a report of its own
+    g.sent("M5")
+    silence(g, clock, 60.0)                          # one long move ahead of the M5
+    assert acts == [] and g.hang is None
+
+
+def test_a_power_cut_with_a_burn_line_waiting_keeps_the_angle_too():
+    # the common hang: a burn line is the one that waits, so the lost-ok rule acts long before hang_s
+    clock, acts = Clock(), []
+    g, _ = replay("normal_minute.log", guard=hang_guard(clock, acts))
+    clock = g.clock
+    b = g.pos["B"]
+    line = "G1 X150.000 Y100.000 Z140.000 B%.3f S255 F1000" % b
+    for _ in range(40):
+        g.sent(line)
+        g.received("ok")
+    g.sent(line)
+    silence(g, clock, 20.0)
+    assert acts == ["stop", "power"]
+    assert g.hang["last_b"] == pytest.approx(b) and g.hang["b_from"] == g.hang["b_to"]
+    assert g.hang["last_line"] == line
+    assert "send G92 B%.3f" % b in linkguard.angle_text(g.hang)
+
+
+def test_the_angle_is_a_range_when_the_rotary_was_turning():
+    clock, acts = Clock(), []
+    g = hang_guard(clock, acts)
+    g.received(" T:0.00 /0.00 B:-12.81 /0.00")
+    for b in range(0, 100, 2):
+        g.sent("G0 X10 B%d F3000" % b)
+        g.received("ok")
+    silence(g, clock, 12.0)
+    text = linkguard.angle_text(g.hang)
+    assert g.hang["last_b"] == 98.0 and g.hang["b_to"] == 98.0 and g.hang["b_from"] == 98.0 - 2 * (linkguard.PLANNER_MOVES - 1)
+    assert "somewhere between" in text and "G92 B<that angle>" in text and "G92 B98" not in text
+    assert linkguard.angle_text(dict(last_b=None)) == ""
 
 
 def test_a_lost_ok_of_an_m5_or_m400_is_faked_long_after_the_head_arrived():

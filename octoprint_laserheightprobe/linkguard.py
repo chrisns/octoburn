@@ -77,6 +77,24 @@ def is_burn(cmd):
     return m is not None and float(m.group(1)) > 0
 
 
+# a report the printer sent by itself: "T:..." with no ok in front (an answer to M105 is "ok T:...")
+_REPORT_RE = re.compile(r"^\s*T\d?:")
+
+
+def angle_text(hang):
+    """How to get the rotary's angle back after a power cut. The B sent last may not have been reached:
+    the firmware holds some moves. Along a raster line they all have the same B, and then it is sure."""
+    b = hang.get("last_b")
+    if b is None:
+        return ""
+    lo, hi = hang.get("b_from"), hang.get("b_to")
+    if lo is None or hi is None or hi - lo < 0.01:
+        return "the rotary was at B%.3f. After power-on, home (G28) with the same head on as before, then send G92 B%.3f" % (b, b)
+    return ("the rotary was turning, somewhere between B%.3f and B%.3f (the last B sent was B%.3f). After power-on, home "
+            "(G28) with the same head on as before, find the real angle against the work, then send G92 B<that angle>"
+            % (lo, hi, b))
+
+
 class LinkGuard(object):
     HANG_CONFIRM_S = 1.0     # a silence is looked at again this much later before the power goes
 
@@ -92,7 +110,11 @@ class LinkGuard(object):
         self.run_since = None                # when running() last turned true
         self.silent_since = None             # a silence past hang_s, waiting for its second look
         self.last_sent = None                # the last line sent (for the hang report)
-        self.hang = None                     # dict(at, silent_s, last_b, last_line) once the hang rule fired
+        self.last_burn_line = None           # ... before the guard's own stop
+        self.hang = None                     # dict(at, silent_s, last_b, b_from, b_to, last_line) once the power was cut
+        self.reports = False                 # the printer sends temperature reports by itself (not in an ok)
+        self.recent_b = collections.deque(maxlen=PLANNER_MOVES)  # the last B places sent: the head may be at any of them
+        self.stop_b = None                   # (last B, lowest, highest) when the guard stopped the burn
         self.waiting = None          # (since, cmd) of the line sent after the last ok
         self.alive_at = None         # the last line received that was not an ok
         self.faked = 0               # oks of burn lines faked since the last real one
@@ -143,6 +165,8 @@ class LinkGuard(object):
                 else:
                     self.unsure = True
                 self.pos[axis] = v
+        if "B" in self.pos:
+            self.recent_b.append(self.pos["B"])
         if not self.feed or self.feed <= 0:
             self.unsure = True
             return 0.0
@@ -183,6 +207,8 @@ class LinkGuard(object):
         if line.strip():
             self.heard_at = self.clock()
             self.silent_since = None
+            if _REPORT_RE.match(line):
+                self.reports = True
         if line.strip().lower().startswith("ok"):
             self.waiting = None
             self.faked = self.faked_waits = 0
@@ -196,7 +222,8 @@ class LinkGuard(object):
     # -- the check (called a few times a second) ---------------------------------------------
     def _hang_step(self, now):
         """The total hang: True when the power was cut for it."""
-        if not self.hang_s or self.running is None or self.powered_off:
+        # (a printer that never reports by itself is silent through every long move: no hang can be told)
+        if not self.hang_s or self.running is None or self.powered_off or not self.reports:
             return False
         try:
             running = bool(self.running())
@@ -217,12 +244,12 @@ class LinkGuard(object):
         if now - self.silent_since < self.HANG_CONFIRM_S:
             return False
         last = (self.last_sent or "").strip()
-        self.hang = dict(at=now, silent_s=round(now - heard, 1), last_b=self.pos.get("B"), last_line=last)
+        self.last_burn_line = None
+        self._note_hang(now, now - heard, self._b_now())
         self._act("hang", "the printer has sent nothing for %.1f s while a burn runs (its reports come every 2 s): "
                           "the firmware has hung. Cutting its power. Last line sent: %s%s"
                   % (now - heard, last or "none",
-                     "; the rotary was at B%.3f (after power-on: plain G28, then G92 B%.3f)"
-                     % (self.pos["B"], self.pos["B"]) if "B" in self.pos else ""))
+                     "; " + angle_text(self.hang) if "B" in self.pos else ""))
         if self.power_off is not None:
             try:
                 self.power_off()
@@ -236,12 +263,26 @@ class LinkGuard(object):
             self.log("Link guard: stopping the bridge failed: %s" % exception)
         return True
 
+    def _b_now(self):
+        """(the last B sent, the lowest and the highest of the moves the firmware may still have held)."""
+        if "B" not in self.pos:
+            return None
+        return self.pos["B"], min(self.recent_b or [self.pos["B"]]), max(self.recent_b or [self.pos["B"]])
+
+    def _note_hang(self, now, silent_s, b):
+        """The power goes: whatever the reason, the firmware forgets the rotary's angle. Keep it."""
+        self.hang = dict(at=now, silent_s=round(silent_s, 1), last_b=b[0] if b else None,
+                         b_from=b[1] if b else None, b_to=b[2] if b else None,
+                         last_line=(self.last_burn_line or self.last_sent or "").strip())
+
     def step(self):
         now = self.clock()
         if self._hang_step(now):
             return
         if self.stopped_at is not None and not self.powered_off and now - self.stopped_at > self.power_s:
-            self._act("power", "no real ok %.1f s after stopping the burn: cutting the power" % (now - self.stopped_at))
+            self._note_hang(now, now - max(self.heard_at or self.stopped_at, self.run_since or 0.0), self.stop_b)
+            self._act("power", "no real ok %.1f s after stopping the burn: cutting the power%s"
+                      % (now - self.stopped_at, ". " + angle_text(self.hang) if self.stop_b else ""))
             if self.power_off is not None:
                 try:
                     self.power_off()
@@ -292,6 +333,8 @@ class LinkGuard(object):
         self._act("stop", text)
         self.waiting = None
         self.stopped_at = now
+        self.stop_b = self._b_now()
+        self.last_burn_line = self.last_sent          # before the stop's own M410 and M5
         self.stop()
 
     def _act(self, kind, text):
