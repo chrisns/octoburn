@@ -433,8 +433,11 @@ class LaserHeightProbePlugin(
         stored.pop("_config_version", None)
         folder = self.get_plugin_data_folder()
         used = bool(stored) or (os.path.isdir(folder) and any(n.endswith(".json") for n in os.listdir(folder)))
-        gap = stored.get("module_gap")
-        if isinstance(gap, (int, float)) and gap > 10.0:
+        try:
+            gap = float(stored.get("module_gap"))              # (the settings page may have stored it as text)
+        except (TypeError, ValueError):
+            gap = 0.0
+        if gap > 10.0:
             self._settings.set(["module_gap"], 10.0)          # out of range now, and the bridge would not start
         if (current is not None or used) and "bridge_backlash_x" not in stored:
             self._settings.set(["bridge_backlash_x"], 0.52)
@@ -448,6 +451,8 @@ class LaserHeightProbePlugin(
         try:
             # safe_z and z_floor may still be unset here; every job requires them.
             routine_config(merged, require_heights=False)
+            config_module.link_config(merged)
+            config_module.job_config(merged)
         except SettingsError as exception:
             self._logger.warning("refused a settings save: %s", exception)
             raise ValueError(str(exception))
@@ -1163,8 +1168,8 @@ class LaserHeightProbePlugin(
         else:
             record["complete"] = False
             record["stale"] = dict(time=time.time(), reason=(
-                "%s, and its place in the chuck has not been checked on this clamping: check it (housing check, "
-                "verify touches or a red-dot check), or bring it in as trusted" % why))
+                "%s, and its place in the chuck has not been checked on this clamping: look at it on "
+                "this clamping, then press Use it as it is with a reason, or measure again" % why))
         record["installed"] = dict(at=time.time(), why=why, trusted=bool(trusted), replaced=kept)
         self._rotary = record
         self._keep_rotary(record)
@@ -1413,8 +1418,15 @@ class LaserHeightProbePlugin(
         try:
             cfg = config_module.link_config(self._config())
         except SettingsError as exception:
-            self._log_line("Link guard: bad settings (%s): using the defaults, no power cut." % exception)
-            cfg = dict(ok_s=2.0, power_s=3.0, hang_s=8.0, switch="", ha_url="", ha_token="")
+            # a bad time must not take the power cut with it
+            raw = dict(self._config(), link_ok_s=None, link_power_s=None, link_hang_s=None)
+            raw = dict((k, v) for k, v in raw.items() if v is not None)
+            try:
+                cfg = config_module.link_config(raw)
+                self._log_line("Link guard: bad settings (%s): using the default times." % exception)
+            except SettingsError:
+                cfg = dict(ok_s=2.0, power_s=3.0, hang_s=8.0, switch="", ha_url="", ha_token="")
+                self._log_line("Link guard: bad settings (%s): using the defaults, NO POWER CUT." % exception)
         self._link_cfg = cfg
         self._link = linkguard.LinkGuard(fake_ack=self._printer.fake_ack, stop=self._link_stop,
                                          power_off=self._link_power_off, log=self._log_line,
@@ -1444,7 +1456,8 @@ class LaserHeightProbePlugin(
         and an OctoPrint restart with it, nothing is burned until the rotary's angle is put back."""
         h = self._link.hang
         if h and not getattr(self, "_hang", None):
-            self._hang = dict(wall=time.time(), last_b=h.get("last_b"), last_line=h.get("last_line"),
+            self._hang = dict(wall=time.time(), last_b=h.get("last_b"), b_from=h.get("b_from"), b_to=h.get("b_to"),
+                              angle=linkguard.angle_text(h), last_line=h.get("last_line"),
                               silent_s=h.get("silent_s"))
             self._write_json(HANG_FILE, self._hang)
             if self._queue is not None:
@@ -2239,6 +2252,12 @@ class LaserHeightProbePlugin(
         if laser_until and not self._grbl.job_armed and self._grbl.state().split(":")[0] in ("Run", "Hold"):
             # as in _api_bridge_laser: a stream sent unarmed must not start burning half-way
             raise ValueError("LightBurn's job is still running: arm the laser once it is idle")
+        if laser_until:
+            # as in _api_bridge_laser: not with Fire held, nor with the hand pointer's timer running, whose
+            # M5 would land in the middle of a burn
+            self._grbl.set_pointer(None)
+            if getattr(self, "_pointer_kind", None):
+                self._pointer_light(False)
         self._grbl.set_context(context)
         if laser_until:
             self._armed_with_the_door_shut(context, opens)
@@ -3816,8 +3835,9 @@ class LaserHeightProbePlugin(
         if not self._rotary:
             raise ValueError("there is no rotary measurement")
         reason = str(data.get("reason") or "the object moved in the chuck")
+        was = (self._rotary.get("stale") or {}).get("was_complete", self._rotary.get("complete"))
         self._rotary["complete"] = False
-        self._rotary["stale"] = dict(reason=reason, time=time.time())
+        self._rotary["stale"] = dict(reason=reason, time=time.time(), was_complete=bool(was))
         self._keep_rotary(self._rotary)
         if self._grbl is not None and getattr(self._grbl.context, "mode", None) == "rotary":
             self._bridge_disarm("the rotary measurement is stale")
@@ -4229,6 +4249,8 @@ class LaserHeightProbePlugin(
             closeup = dict(status="skipped", message="The job ended in an alarm, so no close-up.")
         elif job.get("mode") != "flat" or not job.get("box"):
             closeup = dict(status="skipped", message="Rotary job: close-ups are for flat work only.")
+        elif self._queue_busy():
+            closeup = dict(status="skipped", message="The job queue is running, so no close-up between its bands.")
         elif self._burns_no_camera(job):
             closeup = dict(status="skipped", message="No camera on the %s, so no close-up." % self._burns_no_camera(job))
         elif not self._door or self._door[1] != "closed":
@@ -5341,7 +5363,9 @@ class LaserHeightProbePlugin(
             r = self._rotary
             if (r is not None and not shift.get("moved") and r.get("frame") == "home"
                     and str((r.get("stale") or {}).get("reason", "")).startswith("X homed again")):
-                r.pop("stale", None)
+                r["complete"] = bool(r.pop("stale").get("was_complete", True))
+                if isinstance(r.get("summary"), dict):
+                    r["summary"]["stale"] = None
                 text += " The housing is where the measurement found it: X is in the same frame, the measurement holds."
             if self._rotary is not None:
                 self._rotary["last_check"] = dict(time=time.time(), **shift)

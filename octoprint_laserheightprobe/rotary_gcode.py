@@ -121,8 +121,9 @@ def module_envelope(name, bodies=None, gap_10w=None):
     bodies: the module_bodies setting, {name: dict(gap, reach)}, which goes before the table here.
     gap_10w: the module_gap setting (something hangs under the 10W's hood): it can only lower the gap."""
     name = str(name or "").strip()
-    env = (bodies or {}).get(name) or MODULE_ENVELOPE.get(name)
-    if env and name == "10W" and gap_10w is not None:
+    by_name = lambda table: dict((k.lower(), v) for k, v in (table or {}).items()).get(name.lower())      # noqa: E731
+    env = by_name(bodies) or by_name(MODULE_ENVELOPE)
+    if env and name.lower() == "10w" and gap_10w is not None:
         env = dict(env, gap=min(float(env["gap"]), float(gap_10w)))
     if env is None or env.get("gap") is None or env.get("reach") is None:
         raise TranslateError(

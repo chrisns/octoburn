@@ -6,9 +6,8 @@ tests restate the formulas of the job the tool came from (LightBurn Y of an imag
 LightBurn X of an image row) instead of calling the tool's own helpers, and their marks are not
 symmetric, so a flipped axis fails.
 
-One regression test runs against the real job the tool was written from. Its files are private and
-are not in the repository, so it is skipped unless they are found (set OCTOBURN_WRAP_REAL_JOB to
-their folder, or keep them where they were made).
+One regression test runs against the real job the tool was written from. Its files are not in the
+repository, so it is skipped unless OCTOBURN_WRAP_REAL_JOB names their folder.
 """
 import base64
 import copy

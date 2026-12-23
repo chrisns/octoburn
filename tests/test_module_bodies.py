@@ -27,7 +27,7 @@ def test_the_10w_gap_can_only_go_down():
     assert rg.module_envelope("10W", None, 4.0)["gap"] == 4.0
     assert rg.module_envelope("10W", None, 10.0)["gap"] == 10.0
     assert rg.module_envelope("10W", settings.parse_bodies("10W = 6, 80, 40, 80, 40"), 10.0)["gap"] == 6.0
-    assert rg.module_envelope("2W IR", None, 1.0)["gap"] == 3.0        # module_gap is the 10W's only
+    assert rg.module_envelope("2w ir", None, 1.0)["gap"] == 3.0        # module_gap is the 10W's only
 
 
 def test_the_plugin_reads_the_setting_and_refuses_a_module_not_in_it(module, tmp_path):            # noqa: F811

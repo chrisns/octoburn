@@ -61,6 +61,7 @@ The plugin's own tab has an automatic job that probes a list or grid of points.
 - **Camera**: the close-up camera, drawing a box, measuring it with the red dot and marking it as an
   obstacle; obstacles show in red on the photo.
 - **Surface**: the height map, loading it, back to the bed map, and making a map with the red dot.
+- **Job** (with the LightBurn bridge on): a long job as a list of LightBurn files, each checked against its plan.
 - **Rotary** (with the rotary fitted): the measurement, measuring with the probe, the red-dot height
   check and turning the rotary.
 - **Probe**: the multi-point job, points, results, heights and the probe hardware tools.
@@ -539,7 +540,7 @@ plugin settings.
 with the probe fitted, though nothing touches (seen 22 Nov 2026). Either head may be on for the home:
 a measurement belongs to the home it was made in, and homing X again marks it stale. The housing check
 clears that when it finds the housing where it was; it looks up to 24 mm either side. Rotary jobs do not
-home by themselves, and are refused until X has been homed. If the probe will not leave its
+home by themselves. Measuring is refused until the printer has been homed, or the housing check has run, since it connected. If the probe will not leave its
 alarm state, a job tries two resets and then a stow followed by a reset before it gives up.
 
 `POST /api/plugin/laserheightprobe {"command": "rotary", "params": {...}}` runs
@@ -675,12 +676,14 @@ The close-up camera images (`/plugin/laserheightprobe/closeup.mjpg`, `closeup.jp
 OctoPrint's key header: anyone on the LAN can view them. The plugin's commands
 (`/api/plugin/laserheightprobe`) do need OctoPrint's API key or a logged-in session plus the
 plugin permissions below. LightBurn's own UDP control port, 19840, which loads and starts files
-from scripts, listens on 127.0.0.1 of the computer running LightBurn only.
+from scripts, has no authentication and listens on every address of the computer running LightBurn: let only
+the OctoPrint host reach it (the job queue does), and only that computer reach UDP 19841 on the OctoPrint host.
 
 1. Pick the mode in OctoPrint: `{"command": "bridge_mode", "mode": "rotary" | "flat" | "off",
    "laser": false, "dry_run": false}`. Rotary binds the stored rotary measurement and the
-   module's focus offset; flat binds the last Probe here (under an hour old) plus the offset, and
-   the M211 soft limits less the beam offset. The work-offset guard (step counters - M114 + M206)
+   module's focus offset. Flat binds `focus_z`, or `height` above the bare bed's focus for the fitted module,
+   or the last Probe here (under an hour old) plus the offset, and the M211 soft limits less the beam offset. A
+   focus more than 3 mm under the bare bed's is refused. The work-offset guard (step counters - M114 + M206)
    must be zero. A new probe job, a printer disconnect or another mode drops it.
 2. Arm the laser for `bridge_arm_minutes`: `{"command": "bridge_laser", "laser": true}`. Unarmed,
    only S0 motion runs (Frame, jog); a burn is refused. `dry_run` sends every burn at S0.
@@ -791,19 +794,21 @@ that once made the guard stop a healthy burn.
 LightBurn's per-layer air assist reaches the printer: `M8` turns the pump on and `M9` turns it off (the
 20W and 40W modules have one; the firmware ignores both on the others). The firmware holds an `M8` or
 `M9` until its queued moves are done and leaves the beam at the last power meanwhile, so the bridge puts
-an `M5` in front. Every stop, disarm and disconnect turns the pump off after the beam.
+an `M5` in front. Every stop, disarm and disconnect turns the pump off after the beam. Leave LightBurn's
+air assist on `M8`: `M7` is refused and ends the job.
 
 ### A shaped object: shoulder, neck, thread
 
 `{"command": "rotary_profile", "profile": [[y, r], ...]}` adds the measured radius along the object to the
-stored measurement. The focus then follows the shape, LightBurn's X is the length along the surface, and
+stored measurement: at least two points past the cylinder's end, from 3 mm to 1.2 times its radius. The
+burnable body then ends at the last point. The focus follows the shape, LightBurn's X is the length along the surface, and
 burns are timed on the true surface, so a narrow neck is not over-burned.
 
 The module's body beside the beam can hit a part that stands higher than the burn. The bridge knows how
 low each module hangs at focus and how far it reaches, and refuses any point where it would come within
-1 mm. Arming says which part of the object the module clears. The 10W and the 2W IR are built in, and
+1 mm. Picking rotary mode says which part of the object the module clears. The 10W and the 2W IR are built in, and
 `module_gap` counts for the 10W. For any other module, measure it and add it to `module_bodies`: until then
-its rotary jobs are refused, on a plain cylinder too.
+its rotary jobs are refused, on a plain cylinder too. A line for the 10W or the 2W IR replaces the built-in size.
 
 ### LightBurn rotary jobs
 
@@ -859,6 +864,9 @@ A wrap round a mug is hours of burning. Cut into bands of about five minutes, on
 each, it can stop between bands and carry on later. The **Job** tab burns such a list by itself.
 Two mugs were done this way in November 2026 with shell scripts watching every step (236 bands,
 17 hours of beam); the queue is those scripts as tested code inside the plugin.
+
+**Stay with it.** One press of Start, or a Start at time, arms the laser for every band in turn with no second
+click. That is a convenience, not a reason to leave the machine.
 
 **What it does for every band**
 
@@ -923,6 +931,8 @@ queue drives it over LightBurn's own UDP remote (port 19840, replies on 19841), 
 bridge connection came from. A box open on LightBurn's screen blocks it: the queue then stops with
 "LightBurn is busy or has a box open on its screen".
 
+The builder needs numpy and OpenCV. Give it `--folder` when LightBurn runs on another computer.
+
 **Limits.** The queue has run against the logs of the real jobs and against fakes, not yet on the
 printer, and LightBurn has not yet opened a file the band builder wrote. Rehearse the first band of
 a new job with the beam off: the rehearsal is checked against the plan like a burn.
@@ -937,18 +947,26 @@ hand and restarting OctoPrint:
 | `rotary_export` | The stored measurement as JSON |
 | `rotary_import` | Put a record in force. It is checked against the bridge's surface model first, the one it replaces is kept in `rotary_backups/`, and it comes in **stale** unless `trusted` (built from this clamping's own touches) |
 | `rotary_runout` | Set the measured wobble: `stations` `[[y, e, phase_deg], ...]`, or `samples` `{y: [[b_deg, top_z], ...]}` to have each station fitted |
-| `rotary_trust` | Clear a stale flag by decision, with a written `reason` (it goes in the log and the record) |
+| `rotary_trust` | Clear a stale flag by decision, with a written `reason` (it goes in the log and the record). For a like object or an imported record, only this or a new measurement clears it |
 | `rotary_save`, `rotary_load`, `rotary_forget`, `rotary_library` | Named copies. A like object clamped afresh comes back stale (it never sits where the last one did); `same_clamping` is for an object that has not left the chuck |
 
 ### When the printer stops answering
 
-The [link guard](#link-guard-a-lost-ok) handles a lost `ok`. A dead firmware is its other rule. Nothing at all from the printer for
-8 s while a job is being sent (its reports come every 2 s) is a hung firmware: the beam is wherever
-it was, no command can reach it, and the guard cuts the printer's power through the Home Assistant
-switch named in the settings. It logs the last B it sent: every move of a raster line has the same
-B, so after power-on (plain `G28`, then `G92 B<that angle>`) the rotary's angle is known. The job
-queue then burns nothing until someone presses **The angle is restored** (`job_hang_ack`); that
-survives an OctoPrint restart. Over the 33.7 hours of streaming in the logs of 25 to 30 November
+The [link guard](#link-guard-a-lost-ok) handles a lost `ok`. A dead firmware is its other rule, for every
+LightBurn job. Nothing at all from the printer for 8 s while a job is being sent (its reports come every 2 s) is a
+hung firmware: the beam is wherever it was, no command can reach it, and the guard cuts the printer's power through
+the Home Assistant switch named in the settings. A printer that never sends reports by itself is not judged by this rule.
+
+Either rule's power cut loses the rotary's angle, so the guard keeps the last B it sent. Every move of a raster line
+has the same B, and then the angle is known. If the rotary was turning, the guard gives the range it was in. To carry on:
+
+1. Switch the printer on and home it (`G28`) with the same head on as before.
+2. Send `G92 B<that angle>`.
+3. The home marked the measurement stale. Clear that: **Use it as it is** with a reason, or the housing check.
+4. Press **The angle is restored** (`job_hang_ack`). Until then the job queue burns nothing, even after an OctoPrint
+   restart.
+
+ Over the 33.7 hours of streaming in the logs of 25 to 30 November
 2026 the printer was never silent for more than 2.1 s, so 8 s leaves a wide margin.
 
 ## Close-up camera (10W head camera, for LightBurn)
@@ -1139,8 +1157,8 @@ The buttons are refused while a job runs.
 
 | Permission | Default | What it allows |
 |---|---|---|
-| `PLUGIN_LASERHEIGHTPROBE_VIEW` | users and admins | Reading progress, results and the probe state, and stopping a job |
-| `PLUGIN_LASERHEIGHTPROBE_PROBE` | admins | Probe here, the tap test, measuring, the calibration, the probe buttons, saving points, offsets and the datum |
+| `PLUGIN_LASERHEIGHTPROBE_VIEW` | users and admins | Reading progress, results, the probe state and the job queue's state and ledger, exporting a rotary record, and stopping a probe job (not the job queue) |
+| `PLUGIN_LASERHEIGHTPROBE_PROBE` | admins | Probe here, the tap test, measuring, the calibration, the probe buttons, saving points, offsets and the datum, the bridge mode and arming, the job queue, and changing rotary records |
 
 ## Settings
 
@@ -1169,7 +1187,8 @@ The buttons are refused while a job runs.
 | `module_bodies` | empty | Rotary: `name = gap, -X, -Y, +X, +Y` per line, the size of a module other than the 10W and the 2W IR. See [a shaped object](#a-shaped-object-shoulder-neck-thread) |
 | `link_ok_s` | 2.0 s | Link guard: how long a burn line waits for its `ok`, after the queued motion should have ended, before the guard acts |
 | `link_power_s` | 3.0 s | Link guard: after a stop, how long to wait for a real `ok` before cutting the power |
-| `link_hang_s` | 8 s | Link guard: nothing at all from the printer for this long mid-job cuts the power. 0: off |
+| `link_hang_s` | 8 s | Link guard: nothing at all from the printer for this long mid-job cuts the power. 0: off, otherwise 5 to 120. After a restart |
+| `module_gap` | 10 mm | From the 10W's lowest point down to its focus. Less if something hangs under it |
 | `emergency_power_switch` | empty | Link guard: a Home Assistant switch on the printer's mains, like `switch.laser_printer`. Uses the purifier's Home Assistant URL and token. Empty: no power cut |
 | `lightburn_host` | empty | Where the job queue reaches LightBurn's UDP remote. Empty: where its bridge connection comes from |
 | `job_notify_service` | empty | A Home Assistant notify service told when the queue finishes or needs someone |

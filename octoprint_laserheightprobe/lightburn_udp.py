@@ -49,17 +49,18 @@ class LightBurnUdp(object):
         Raises OSError when the socket cannot be opened (the reply port in use by another program)."""
         wait = self.timeout if timeout is None else float(timeout)
         with self._lock:
+            address = socket.gethostbyname(self.host)          # replies are matched by address: a name needs it too
             sock = self._make_socket()
             try:
                 sock.bind(("", self.reply_port))
                 sock.settimeout(wait)
-                sock.sendto(command.encode("utf-8"), (self.host, self.port))
+                sock.sendto(command.encode("utf-8"), (address, self.port))
                 while True:
                     try:
                         data, addr = sock.recvfrom(1024)
                     except socket.timeout:
                         return None
-                    if addr[0] == self.host:               # a stray packet from elsewhere is not the answer
+                    if addr[0] == address:               # a stray packet from elsewhere is not the answer
                         return data.decode("utf-8", "replace").strip()
             finally:
                 sock.close()
